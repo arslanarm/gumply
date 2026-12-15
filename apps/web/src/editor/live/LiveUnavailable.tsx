@@ -15,8 +15,10 @@ export function LiveUnavailable({ pageId }: { pageId: string }) {
       if ((event as CustomEvent<{ pageId?: unknown }>).detail?.pageId === pageId) setUnavailable(true);
     };
     const onState = (event: Event) => {
-      const detail = (event as CustomEvent<{ pageId?: unknown; active?: unknown }>).detail;
-      if (detail?.pageId === pageId && detail.active === true) setUnavailable(false);
+      const detail = (event as CustomEvent<{ pageId?: unknown; active?: unknown; connecting?: unknown }>).detail;
+      // #icrzufn7: a retry starts connecting, which replaces the unavailable note; a failed retry
+      // dispatches live-unavailable again.
+      if (detail?.pageId === pageId && (detail.active === true || detail.connecting === true)) setUnavailable(false);
     };
     window.addEventListener("gumply:live-unavailable", onUnavailable);
     window.addEventListener("gumply:live-page-state", onState);

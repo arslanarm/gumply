@@ -10,7 +10,7 @@ import { parseFrontmatter } from "@gumply/core";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { Autosave } from "../src/editor/autosave.js";
-import { createLiveExtension, LIVE_OPEN_WAIT_MS, LIVE_WAIT_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
+import { createLiveExtension, LIVE_OPEN_WAIT_MS, LIVE_WAIT_MS, RETRY_BACKOFF_MS, RETRY_MAX_PER_WINDOW, RETRY_WINDOW_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 import { TextSelection } from "@tiptap/pm/state";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
 import { RESCUE_MAX_WAIT_MS } from "../src/editor/live/live-rescue.js";
@@ -1794,12 +1794,36 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
-    it("an open that fails logs its code", async () => {
+    it("an open that the server refuses logs its code as live_refused", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      const page = waitingPage("Alpha", async () => ({ error: "vault_not_found" }));
+      const page = waitingPage("Alpha", async () => ({ error: "vault_not_found", refused: true }));
       try {
         await settle();
-        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_open_failed:vault_not_found");
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_refused:vault_not_found");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("a refused join with a new server 4xx code is still named live_refused (no name list)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", async () => ({ error: "brand_new_refusal", refused: true }));
+      try {
+        await settle();
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_refused:brand_new_refusal");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("an open that is not a server refusal logs live_open_failed", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", async () => ({ error: "offline" }));
+      try {
+        await settle();
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_open_failed:offline");
       } finally {
         page.done();
         warn.mockRestore();
@@ -1902,23 +1926,28 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
-    it("a save that fails keeps the page as it is (no reopen), and the next ready tries again", async () => {
+    it("a save that fails keeps the page as it is (no reopen), and a later ready tries again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       let saves = 0;
       const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }], async () => (saves += 1) > 1);
       try {
-        await settle();
+        await vi.advanceTimersByTimeAsync(10);
         page.ready();
-        await settle();
+        await vi.advanceTimersByTimeAsync(10);
         expect(page.opens).toHaveLength(1);
         expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_reopen_unsaved");
         expect(page.listening()).toBe(1);
+        // Ready again inside the retry backoff waits for the interval, then opens.
         page.ready();
-        await settle();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(page.opens).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         expect(page.opens).toHaveLength(2);
       } finally {
         page.done();
         warn.mockRestore();
+        vi.useRealTimers();
       }
     });
 
@@ -2017,7 +2046,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
-    it("#icrzufn7: several edits while offline make one retry, and a same-error failure stays quiet", async () => {
+    it("#icrzufn7: several edits while offline make one retry; connecting replaces and restores unavailable", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const unavailable: unknown[] = [];
       const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
@@ -2038,13 +2067,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await settle();
         expect(page.opens).toHaveLength(2);
         expect(page.order).toEqual(["open", "flush", "open"]);
-        expect(unavailable).toEqual([{ pageId: "r" }]);
-        // Main's ready still retries and joins.
-        page.ready();
-        await settle();
-        await settle();
-        expect(page.opens).toHaveLength(3);
-        expect(page.order).toEqual(["open", "flush", "open", "flush", "open"]);
+        expect(unavailable).toEqual([{ pageId: "r" }, { pageId: "r" }]);
         expect(readMarkdown(page.editor)).toBe("Alpha one two three");
       } finally {
         window.removeEventListener("gumply:live-unavailable", onUnavailable);
@@ -2078,22 +2101,24 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     });
 
     it("#icrzufn7: a failed retry logs its outcome and waits for another trigger", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const page = retryingPage("Alpha", [{ error: "offline" }, { error: "offline" }, { sessionId: "s3", role: "seed" }]);
       try {
-        await settle();
+        await vi.advanceTimersByTimeAsync(10);
         page.ready();
-        await settle();
+        await vi.advanceTimersByTimeAsync(10);
         expect(page.opens).toHaveLength(2);
         const logs = warn.mock.calls.map((call) => String(call[0]));
         expect(logs).toContain("[live] live_reopen_failed:offline");
         expect(page.listening()).toBe(1);
         page.ready();
-        await settle();
+        await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         expect(page.opens).toHaveLength(3);
       } finally {
         page.done();
         warn.mockRestore();
+        vi.useRealTimers();
       }
     });
 
@@ -2134,6 +2159,118 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       } finally {
         editor.destroy();
         warn.mockRestore();
+      }
+    });
+
+    it("#icrzufn7: retry starts connecting at once and hides unavailable; a failed retry brings it back", async () => {
+      const events: string[] = [];
+      const onState = (event: Event) => {
+        const detail = (event as CustomEvent<{ pageId?: string; active?: boolean; connecting?: boolean }>).detail;
+        if (detail?.pageId === "r") events.push(detail.connecting ? "connecting" : detail.active ? "active" : "idle");
+      };
+      const onUnavailable = (event: Event) => {
+        if ((event as CustomEvent<{ pageId?: string }>).detail?.pageId === "r") events.push("unavailable");
+      };
+      window.addEventListener("gumply:live-page-state", onState);
+      window.addEventListener("gumply:live-unavailable", onUnavailable);
+      const page = retryingPage("Alpha", [{ error: "offline" }, { error: "offline" }]);
+      try {
+        await settle();
+        events.length = 0;
+        typeAtEnd(page.editor, " one");
+        await settle();
+        await settle();
+        expect(events[0]).toBe("connecting");
+        expect(events.at(-1)).toBe("unavailable");
+        expect(events).not.toContain("active");
+      } finally {
+        window.removeEventListener("gumply:live-page-state", onState);
+        window.removeEventListener("gumply:live-unavailable", onUnavailable);
+        page.done();
+      }
+    });
+
+    it("#icrzufn7: a room ending while its bind wait is armed clears the old 15 s timer; the next edit rejoins cleanly", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const unavailable: unknown[] = [];
+      const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
+      window.addEventListener("gumply:live-unavailable", onUnavailable);
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const opens: number[] = [];
+      const closed: string[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${opens.push(opens.length)}`, role: opens.length === 1 ? "bind" : "seed" }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: (path) => { closed.push(path); },
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true }),
+      ]);
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        expect(opens).toHaveLength(1);
+        listener!({ event: "joined" });
+        await vi.advanceTimersByTimeAsync(5_000);
+        listener!({ event: "ended" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(closed).toEqual(["r.md"]);
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(opens).toHaveLength(2);
+        expect(readMarkdown(editor)).toBe("Alpha typed");
+        // Past where the first bind's 15 s timer would have fired: no give-up, no unavailable.
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(unavailable).toEqual([]);
+        expect(warn.mock.calls.map((call) => String(call[0])).some((line) => line.startsWith("[live] live_wait_gave_up"))).toBe(false);
+        expect(readMarkdown(editor)).toBe("Alpha typed");
+      } finally {
+        editor.destroy();
+        window.removeEventListener("gumply:live-unavailable", onUnavailable);
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#icrzufn7: repeated ready events back off and stop at the retry cap within the window", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = retryingPage("Alpha", [{ error: "offline" }]);
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        expect(page.opens).toHaveLength(1);
+        // First ready retries at once; the next ready during backoff waits for the timer.
+        page.ready();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(page.opens).toHaveLength(2);
+        page.ready();
+        page.ready();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(page.opens).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS - 100);
+        expect(page.opens).toHaveLength(3);
+        // Third retry inside the window.
+        page.ready();
+        await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
+        expect(page.opens).toHaveLength(4);
+        // Cap reached: repeated ready inside the window does not retry.
+        expect(RETRY_MAX_PER_WINDOW).toBe(3);
+        page.ready();
+        await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
+        expect(page.opens).toHaveLength(4);
+        // After the window, ready can retry again.
+        await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS);
+        page.ready();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(page.opens).toHaveLength(5);
+      } finally {
+        page.done();
+        warn.mockRestore();
+        vi.useRealTimers();
       }
     });
 

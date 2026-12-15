@@ -109,6 +109,18 @@ describe("L-U2 Compare target", () => {
 describe("#5tuxvscu: the \"unavailable\" notice", () => {
   const unavailable = (pageId: string) => window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId } }));
 
+  it("#icrzufn7: connecting hides unavailable; a failed retry shows it again", async () => {
+    await act(async () => root.render(createElement(LiveUnavailable, { pageId: "p" })));
+    await act(async () => unavailable("p"));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).not.toBeNull();
+    await act(async () => state("p", { connecting: true }));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
+    await act(async () => unavailable("p"));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).not.toBeNull();
+    await act(async () => state("p", { active: true, connecting: false }));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
+  });
+
   it("shows for its page only, and goes once the page is live again", async () => {
     await act(async () => root.render(createElement(LiveUnavailable, { pageId: "p" })));
     expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();

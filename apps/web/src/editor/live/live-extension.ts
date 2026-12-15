@@ -54,7 +54,7 @@ export interface LiveOpenResult {
 }
 
 export interface LiveBridge {
-  open(input: { path: string }): Promise<LiveOpenResult | { error: string }>;
+  open(input: { path: string }): Promise<LiveOpenResult | { error: string; refused?: boolean }>;
   update(path: string, update: string): void | Promise<void>;
   awareness(path: string, awareness: string): void | Promise<void>;
   /** `left`: #2cfkvgw7, the editor's report of its room doc, for the sync round. */
@@ -106,7 +106,8 @@ export function windowLiveBridge(): LiveBridge | null {
         result = await syncCommand<unknown>("sync.live.open", input);
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
-        return { error: typeof code === "string" ? code : "live_unavailable" };
+        const refused = (error as { refused?: unknown } | null)?.refused === true;
+        return { error: typeof code === "string" ? code : "live_unavailable", ...(refused ? { refused: true } : {}) };
       }
       if (!result || typeof result !== "object" || typeof (result as { sessionId?: unknown }).sessionId !== "string") {
         return { error: ((result as { error?: string } | null)?.error) ?? "live_unavailable" };
@@ -213,6 +214,10 @@ export const LIVE_WAIT_MS = 15_000;
  * margin so the bridge's own timeout code is the one reported.
  */
 export const LIVE_OPEN_WAIT_MS = 35_000;
+/** #icrzufn7: retries back off, and at most this many run in any window (until a live success/room change). */
+export const RETRY_BACKOFF_MS = 5_000;
+export const RETRY_WINDOW_MS = 60_000;
+export const RETRY_MAX_PER_WINDOW = 3;
 
 /**
  * #n44wbb6y: a live code (counts only, never text, §1.3) in the page's console and, on the desktop,
@@ -339,6 +344,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       /** Told the editor it is read-only from the last known role, until this page's answer comes. */
       let markedReadOnly = false;
       let waiting = false;
+      let boundKnown = false;
       let active = false;
       let outside: { copyPath: string } | null = null;
       let pendingMapped: Uint8Array | null = null;
@@ -682,8 +688,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (offline) offline = false;
           outside = null;
           if (ended) {
-            // The room is gone; the page is a normal saved page now. A retry on the next edit,
+            // The room is gone; the page is a normal saved page now. Stop the old room wait/timers
+            // first so an old 15 s give-up cannot kill the retry's open. A retry on the next edit,
             // focus or ready opens a new session with what it holds (beginWait resets its base).
+            stopWaiting();
+            retryTimes = [];
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = null;
             if (doc || awareness) unbind();
             sessionId = null;
             expectedSession = null;
@@ -764,7 +775,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         waitBase = editorText();
         waitDoc = editor.state.doc;
         waiting = true;
+        shownUnavailable = null;
         options.onWaiting?.(true);
+        // #icrzufn7 review: connecting starts at once (when this page is known bound), so the
+        // previous "unavailable" note goes as the retry starts; a failed retry brings it back.
+        if (boundKnown) emitPageState();
         // #m4xra6w8: `open` may legitimately wait for start-up (up to 30 s in the bridge), so its
         // fallback is longer; the 15 s room wait starts only after open answers.
         openTimer = setTimeout(() => {
@@ -786,6 +801,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let focusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let retryTimes: number[] = [];
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
@@ -796,6 +813,26 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         editorReadyOff = null;
         if (focusOff) window.removeEventListener("focus", focusOff);
         focusOff = null;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = null;
+      };
+      /** One coalesced retry: minimum interval between attempts, capped in a rolling window. */
+      const requestRetry = () => {
+        if (disposed || sessionEnded || retrying || retryTimer !== null) return;
+        const now = Date.now();
+        retryTimes = retryTimes.filter((at) => now - at < RETRY_WINDOW_MS);
+        if (retryTimes.length >= RETRY_MAX_PER_WINDOW) return;
+        const last = retryTimes.at(-1);
+        const wait = last === undefined ? 0 : Math.max(0, last + RETRY_BACKOFF_MS - now);
+        if (wait > 0) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            requestRetry();
+          }, wait);
+          return;
+        }
+        retryTimes.push(now);
+        void reopen();
       };
       const reopen = async () => {
         if (disposed || retrying || sessionEnded) return;
@@ -838,7 +875,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         retryArmed = true;
         const fire = () => {
           if (!retryArmed) return;
-          void reopen();
+          requestRetry();
         };
         // Main's ready event always retries a connection/start-up failure. Edit/focus retries are
         // allowed only once per arming (and never for not_live: live editing off is a normal
@@ -874,6 +911,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             if (wasEditable) editor.setEditable(true);
             return "done";
           }
+          if (known && typeof current?.vaultId === "string") boundKnown = true;
           if (current?.role === "read") {
             readOnly = true;
             markedReadOnly = true;
@@ -916,7 +954,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
             // #n44wbb6y: a code only (§1.3), so a report says why the page isn't live.
-            liveLog(`live_open_failed:${result.error}`);
+            // #sy2rben6: the session says whether the server refused the join for good (4xx);
+            // any code it returns is then named `live_refused:<code>`, not a fixed name list.
+            liveLog(`${result.refused === true ? "live_refused" : "live_open_failed"}:${result.error}`);
             if (isRetry) liveLog(`live_reopen_failed:${result.error}`);
             buffering = false;
             buffered.length = 0;
@@ -968,6 +1008,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
+          retryTimes = [];
           clearUnavailable();
           emitPageState();
           if (isRetry) liveLog("live_reopen_ok");

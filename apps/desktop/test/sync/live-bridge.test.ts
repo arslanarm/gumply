@@ -252,7 +252,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       emit: () => undefined,
       onPageOpen: (path) => opened.push(path),
     });
-    await expect(bridge.open({ path: "Note.md", fileId: "f", readOnly: false })).rejects.toThrow();
+    await expect(bridge.open({ path: "Note.md", fileId: "f", readOnly: false })).rejects.toMatchObject({ code: "bad_live_frame", refused: true });
     expect(opened).toEqual([]);
   }, 10000);
 
@@ -1562,16 +1562,16 @@ describe("#qh4q9byk: the server's error string is logged only when it is a code"
     expectNoPaths(logs);
   });
 
-  it("live_rejoin_refused: the server refuses this page's join after it started", async () => {
+  it("live_refused: the server refuses this page's join after it started", async () => {
     const { socket, logs, state, joinId } = await opened();
     socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 403, error: pathText, type: LIVE_JOIN, id: joinId }));
-    await state.when(() => logs, (lines) => lines.includes("live_rejoin_refused:unknown"));
+    await state.when(() => logs, (lines) => lines.includes("live_refused:unknown"));
     expectNoPaths(logs);
   });
 
-  it("live_rejoin_refused: a code from the server is kept", async () => {
+  it("live_refused: a code from the server is kept", async () => {
     const { socket, logs, state, joinId } = await opened();
     socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 404, error: "session_gone", type: LIVE_JOIN, id: joinId }));
-    await state.when(() => logs, (lines) => lines.includes("live_rejoin_refused:session_gone"));
+    await state.when(() => logs, (lines) => lines.includes("live_refused:session_gone"));
   });
 });
