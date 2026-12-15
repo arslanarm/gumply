@@ -73,7 +73,7 @@ afterEach(async () => {
 }, SETUP_TIMEOUT);
 
 /** Open "Note" as a member with `role` in a room that another device already holds. */
-async function open(role: "read" | "write"): Promise<TipTapEditor> {
+async function open(role: "read" | "write", onOutsideAdopted?: (id: string, version: string) => void): Promise<TipTapEditor> {
   (window as unknown as Record<string, unknown>).gumplySync = {
     command: async (name: string) => ({
       ok: true,
@@ -87,6 +87,7 @@ async function open(role: "read" | "write"): Promise<TipTapEditor> {
   const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
   await act(async () => root.render(createElement(Editor, {
     page, pages: [], onSaveState: () => undefined, onOpenLink: () => undefined, onCreateLink: () => undefined,
+    ...(onOutsideAdopted ? { onOutsideAdopted } : {}),
   })));
   await pass(1000);
   return (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
@@ -134,5 +135,33 @@ it("a writer's live page saves the room's text, as before", async () => {
   await ownerTypes(editor);
   expect(editor.getText().trim()).toBe("Owner one two");
   expect(disk.saves).toBeGreaterThan(0);
+  expect(disk.content.trim()).toBe("Owner one two");
+});
+
+/** Main kept another app's edit of the file in a conflict copy; the page goes on with the room's text. */
+const outsideCopied = (version: string) => act(async () => {
+  const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<unknown> }).__gumplyLiveMap!;
+  await map({ mode: "copied", pageId: "Note.md", version, text: "Outside" });
+  await vi.advanceTimersByTimeAsync(3000);
+});
+
+it("a read member's page doesn't save after another app's edit is kept as a copy (#be2fiifc)", async () => {
+  const adopted: Array<[string, string]> = [];
+  const editor = await open("read", (id, version) => { adopted.push([id, version]); });
+  await ownerTypes(editor);
+  await outsideCopied("2026-01-01T00:02");
+  expect(disk.saves).toBe(0);
+  expect(disk.content).toBe("Base");
+  // Nothing was written, so the app is told the file's version, as when a save has nothing to write.
+  expect(adopted).toEqual([["Note", "2026-01-01T00:02"]]);
+});
+
+it("a writer's page saves from the outside version on that path, as before", async () => {
+  const editor = await open("write");
+  await ownerTypes(editor);
+  const before = disk.saves;
+  disk.content = "Outside";
+  await outsideCopied("2026-01-01T00:02");
+  expect(disk.saves).toBeGreaterThan(before);
   expect(disk.content.trim()).toBe("Owner one two");
 });

@@ -997,6 +997,12 @@ export function Editor({
           // With nobody typing the page's text equals its last save, but no longer the file's: the
           // save below must compare with the file, or the file would keep the copied text.
           if (fileText !== undefined) autosave.rebase(fileText);
+          // #be2fiifc: a read member's device never writes the page (#5vjgzpbb); the app only
+          // learns the file's version, as when a save has nothing to write.
+          if (readMemberRef.current === page.id) {
+            onOutsideAdoptedRef.current?.(pageIdRef.current, version);
+            return;
+          }
           // The outside edit is in the text, or in a conflict copy. Save from its version, which
           // also settles a save that met the file before that.
           const instance = editorRef.current;

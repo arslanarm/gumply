@@ -54,6 +54,13 @@ describe("onlyUpdatedStampDiffers", () => {
     expect(differs(BASE, STAMPED.replace("tags: []", "tags: [a]"))).toBe(false);
   });
 
+  it("is false when the changed line is a body line that reads like the stamp (#be2fiifc)", () => {
+    // The frontmatter is identical; only the person's own body text changed.
+    const X = "2026-12-13T04:08:26.207Z";
+    expect(differs(page(X, { body: "updated: 1\n" }), page(X, { body: "updated: 2\n" }))).toBe(false);
+    expect(differs(page(X, { body: "Intro.\n\nupdated: 1\n" }), page(X, { body: "Intro.\n\nupdated: 2\n" }))).toBe(false);
+  });
+
   it("is false when a line ending or a BOM differs", () => {
     expect(differs(BASE, STAMPED.replace(/\n/g, "\r\n"))).toBe(false);
     expect(differs(BASE, STAMPED.replace("updated: 2026-12-13T04:08:26.210Z\n", "updated: 2026-12-13T04:08:26.210Z\r\n"))).toBe(false);
