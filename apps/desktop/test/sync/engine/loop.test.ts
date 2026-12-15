@@ -1588,7 +1588,7 @@ describe("E7 two-device outcomes", () => {
     });
 
     it("a crash after the local adopt rename (before the index save) settles on the winner id next round", async () => {
-      const { a, b, bMade, bCopyId } = await setupServerFirst();
+      const { a, b, bMade, bCopyId, planId, fromA } = await setupServerFirst();
       // Simulate the first step of the adopt (disk renamed) then a crash before saveIndex:
       // the index has no row for the copy, and the handoff still names the old path.
       await a.store.syncMove(OLD, bMade, "rename");
@@ -1600,6 +1600,7 @@ describe("E7 two-device outcomes", () => {
       expect(await copiesIn(b.root)).toEqual([bMade]);
       const row = (await indexRows(a)).rows.find((entry) => entry.localPath === bMade || entry.path === bMade);
       expect(row?.fileId).toBe(bCopyId);
+      expect(row?.copy).toMatchObject({ v: 1, of: planId, base: fromA });
       expect((await indexRows(a)).rows.filter((entry) => entry.path === bMade || entry.localPath === bMade)).toHaveLength(1);
       expect(await readFile(join(a.root, bMade), "utf8")).toBe("from A\n");
       expect(await readdir(join(a.root, ".trash")).catch(() => [])).toEqual([]);
