@@ -344,7 +344,7 @@ describe("W2 watcher trigger", () => {
         clock.later(5_100);
         await writeFile(join(w.dir, "Plan.md"), "same\n");
         // By design: the write's record has run out, so this is an edit and the triggers see it.
-        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 4_000, interval: 50 });
       } finally {
         vi.restoreAllMocks();
         await w.done();
