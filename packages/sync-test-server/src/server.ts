@@ -252,6 +252,11 @@ interface LiveSession {
   updates: StoredLiveUpdate[];
   /** Covers every index < upTo. */
   snapshot: { frame: Buffer; upTo: number } | null;
+  /**
+   * The writing device asked to seed this still-empty room (#vk3am832), else null. A reader's join
+   * cannot seed, so the next editor to join takes the seed instead of waiting for a text nobody sends.
+   */
+  seedOwner: string | null;
   conns: Map<Socket, LiveConn>;
 }
 
@@ -503,13 +508,27 @@ function leaveLiveSocket(state: State, session: LiveSession, ws: Socket): LiveCo
   return identity;
 }
 
+/** A writer that left before seeding leaves the empty room free for the next editor to seed. */
+function releaseEmptySeed(session: LiveSession, identity: LiveConn): void {
+  if (
+    session.seedOwner === `${identity.account}:${identity.device}` &&
+    session.updates.length === 0 &&
+    session.snapshot === null
+  ) {
+    session.seedOwner = null;
+  }
+}
+
 function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Record<string, unknown>): void {
   const vaultId = typeof header.vault === "string" ? header.vault : "";
   const fileId = typeof header.fileId === "string" ? header.fileId : "";
   const sessionId = typeof header.sessionId === "string" ? header.sessionId : undefined;
   if (!vaultId || !fileId) throw new ApiError(400, "bad_live_message");
-  if (!roleOf(state, vaultId, identity.account)) throw new ApiError(404, "vault_not_found");
+  const role = roleOf(state, vaultId, identity.account);
+  if (!role) throw new ApiError(404, "vault_not_found");
   const vault = state.vaults.get(vaultId)!;
+  const canSeed = ROLE_RANK[role] >= ROLE_RANK.edit;
+  const identityKey = (who: LiveConn) => `${who.account}:${who.device}`;
 
   sweepLiveSessions(state);
   let session: LiveSession | null = null;
@@ -530,7 +549,8 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
 
   let seed = false;
   if (!session) {
-    seed = true;
+    // A read member may open the page first; its room carries no state yet, and it cannot seed.
+    seed = canSeed;
     const now = state.now().getTime();
     session = {
       id: randomUUID(),
@@ -542,10 +562,23 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
       nextIndex: 0,
       updates: [],
       snapshot: null,
+      seedOwner: canSeed ? identityKey(identity) : null,
       conns: new Map(),
     };
     state.liveSessions.set(session.id, session);
     state.liveFileIndex.set(roomKey(vaultId, fileId), session.id);
+  } else if (
+    !sessionId &&
+    canSeed &&
+    session.updates.length === 0 &&
+    session.snapshot === null &&
+    session.seedOwner === null
+  ) {
+    // The room exists but no writer has seeded it (it was opened by a read member, or the writer
+    // that held the seed left before sending it): a fresh editor open takes the seed. A reconnect
+    // names its session and keeps the rejoin role, as before.
+    seed = true;
+    session.seedOwner = identityKey(identity);
   }
   joinLiveSocket(state, session, ws, identity);
   for (const peerWs of session.conns.keys()) {
@@ -605,6 +638,7 @@ function handleLiveFrameMessage(
     const index = session.nextIndex;
     session.nextIndex += 1;
     session.updates.push({ index, frame: Buffer.from(frame) });
+    session.seedOwner = null;
     for (const peerWs of session.conns.keys()) {
       if (peerWs !== ws) sendLive(state, peerWs, LIVE_UPDATE_OUT, { vault: vaultId, sessionId, index }, frame);
     }
@@ -626,6 +660,7 @@ function handleLiveFrameMessage(
   reserveFrames(state, vaultId, epoch, 1);
   session.updates = session.updates.filter((update) => update.index >= upTo);
   session.snapshot = { frame: Buffer.from(frame), upTo };
+  session.seedOwner = null;
 }
 
 function handleLiveLeave(state: State, ws: Socket, vaultId: string, header: Record<string, unknown>, identity: LiveConn): void {
@@ -633,6 +668,7 @@ function handleLiveLeave(state: State, ws: Socket, vaultId: string, header: Reco
   const session = liveSessionOf(state, vaultId, sessionId);
   if (!session) return;
   leaveLiveSocket(state, session, ws);
+  releaseEmptySeed(session, identity);
   if (session.conns.size === 0) session.emptySince = state.now().getTime();
   for (const peerWs of session.conns.keys()) {
     sendLive(state, peerWs, LIVE_PEER, { vault: vaultId, sessionId, device: identity.device, event: "left" });
@@ -667,6 +703,7 @@ function handleLiveClose(state: State, ws: Socket): void {
       const session = state.liveSessions.get(id);
       if (!session) continue;
       const identity = leaveLiveSocket(state, session, ws);
+      if (identity) releaseEmptySeed(session, identity);
       if (session.conns.size === 0) session.emptySince = state.now().getTime();
       if (!identity) continue;
       for (const peerWs of session.conns.keys()) {

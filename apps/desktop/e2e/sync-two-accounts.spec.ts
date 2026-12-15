@@ -519,8 +519,7 @@ test('a reader who becomes an editor is asked before their files are uploaded (#
   await expect.poll(() => titles(a.window), { timeout: 120_000 }).toContain('My diary');
 });
 
-test('a reader who watches a live page keeps following the owner, with no conflict copies (#5vjgzpbb)', async () => {
-  test.setTimeout(600_000);
+async function readerFollowsLive(order: 'owner' | 'reader') {
   const command = (window: Page, name: string, args: unknown = {}): Promise<unknown> =>
     window.evaluate(async ([name, args]) => {
       const bridge = (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<{ ok: boolean; result?: unknown; error?: string }> } }).gumplySync;
@@ -567,9 +566,11 @@ test('a reader who watches a live page keeps following the owner, with no confli
   const copies = () => readdirSync(folder).filter((name) => name.includes('Gumply sync conflict'));
   const synced = readFileSync(fileB);
 
-  // Both on the page; the reader sees the owner type, live.
-  await open(a.window, pageId);
-  await open(b.window, pageId);
+  // Both on the page; the reader sees the owner type, live. Both open orders are covered: when the
+  // reader opens first, its join makes the still-empty room the owner must then seed (#vk3am832).
+  const [first, second] = order === 'reader' ? [b.window, a.window] : [a.window, b.window];
+  await open(first, pageId);
+  await open(second, pageId);
   await expect(editor(b.window)).toHaveAttribute('contenteditable', 'false', { timeout: 30_000 });
   await editor(a.window).getByText('Second paragraph.').click();
   await a.window.keyboard.press('End');
@@ -590,4 +591,11 @@ test('a reader who watches a live page keeps following the owner, with no confli
   await expect.poll(() => readFileSync(fileB, 'utf8').includes('Third version from Ada.') && readFileSync(fileB, 'utf8') === readFileSync(fileA, 'utf8'), { timeout: 120_000 }).toBe(true);
   expect(copies()).toEqual([]);
   expect(((await command(b.window, 'sync.state')) as { notSynced?: string[] }).notSynced ?? []).toEqual([]);
-});
+}
+
+for (const order of ['owner', 'reader'] as const) {
+  test(`a reader who watches a live page keeps following the owner, with no conflict copies (#5vjgzpbb, ${order} opens first)`, async () => {
+    test.setTimeout(600_000);
+    await readerFollowsLive(order);
+  });
+}

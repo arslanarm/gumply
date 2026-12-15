@@ -997,7 +997,7 @@ export function Editor({
         enabled: !readOnly,
         currentPageId: () => pageIdRef.current,
         onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
-        onReadOnly: () => { readMemberRef.current = page.id; },
+        onReadOnly: (isReadOnly) => { readMemberRef.current = isReadOnly ? page.id : null; },
         onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;
           versionRef.current = version;

@@ -1664,6 +1664,120 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
+      it("L-S1-3e a read member joining a new file first does not keep the next editor from seeding it", async () => {
+        // #vk3am832: the reader opens the shared page before the owner. The room it creates has no
+        // seed yet and the reader cannot send one (seed false: it only listens); the next device
+        // that may write must get the seed role in the same room, or the reader waits forever for a
+        // first text nobody sends.
+        const established = await ownerDevice(env);
+        const vault = await newVault(established.session);
+        const invited = await call(env.baseUrl, `/api/vaults/${vault}/invites`, {
+          method: "POST",
+          token: env.token,
+          session: established.session,
+          json: { accountId: env.secondAccount.accountId, role: "read" },
+        });
+        expect(invited.status).toBe(201);
+        const reader = await openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "seed-reader");
+        await call(env.baseUrl, `/api/invites/${invited.body!.inviteId as string}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: reader.session,
+        });
+        const cr = await liveClient(env.secondAccount.token, reader.session);
+        const ce = await liveClient(env.token, established.session);
+        const file = "file-reader-first";
+        const key = await liveKey();
+        try {
+          const jr = await joinLive(cr, vault, file);
+          expect(jr.seed).toBe(false);
+          const je = await joinLive(ce, vault, file);
+          expect(je.seed).toBe(true);
+          expect(je.sessionId).toBe(jr.sessionId);
+
+          const update = await makeFrame({ key, epoch: 1, account: env.accountId, device: established.deviceId, vault, file, session: je.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          ce.sendBinary(liveEncode(LIVE.update, { vault, sessionId: je.sessionId }, update));
+          const seen = await cr.waitBinary((bytes) => liveDecode(bytes).type === LIVE.updateOut);
+          expect(liveDecode(seen).header).toMatchObject({ vault, sessionId: je.sessionId });
+
+          const later = await liveClient(env.token, established.session);
+          try {
+            const jl = await joinLive(later, vault, file);
+            expect(jl.seed).toBe(false);
+            expect(jl.sessionId).toBe(je.sessionId);
+            expect(jl.updates).toEqual([b64(update)]);
+          } finally {
+            later.destroy();
+          }
+        } finally {
+          cr.destroy();
+          ce.destroy();
+        }
+
+        /** Join until the empty room's seed has been released to this editor (no fixed sleep). */
+        const joinUntilSeed = async (client: WsClient, fileId: string) => {
+          let joined = await joinLive(client, vault, fileId);
+          for (let attempt = 0; attempt < 400 && !joined.seed; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            joined = await joinLive(client, vault, fileId);
+          }
+          return joined;
+        };
+
+        // A writer that gets the seed and leaves before sending it frees the empty room for the
+        // next editor, instead of leaving a room that can never be seeded.
+        const first = await liveClient(env.token, established.session);
+        const second = await liveClient(env.token, established.session);
+        const file2 = "file-seeder-left";
+        try {
+          const j1 = await joinLive(first, vault, file2);
+          expect(j1.seed).toBe(true);
+          first.sendBinary(liveEncode(LIVE.leave, { vault, sessionId: j1.sessionId }));
+          first.destroy();
+          const j2 = await joinUntilSeed(second, file2);
+          expect(j2.seed).toBe(true);
+          expect(j2.sessionId).toBe(j1.sessionId);
+        } finally {
+          first.destroy();
+          second.destroy();
+        }
+
+        // A writer's seed frame is lost (its socket drops with no live.leave, so handleLiveClose
+        // releases the seed), a second writer seeds the room, then the first writer rejoins: its
+        // own update still goes into the room beside the second writer's seed, so neither writer's
+        // text is lost (#vk3am832).
+        const secondDevice = await openDevice(env, "seed-second");
+        const lost = await liveClient(env.token, established.session);
+        const winner = await liveClient(env.token, secondDevice.session);
+        const rejoined = await liveClient(env.token, established.session);
+        const file3 = "file-seed-lost";
+        try {
+          const jA = await joinLive(lost, vault, file3);
+          expect(jA.seed).toBe(true);
+          lost.destroy();
+          const jB = await joinUntilSeed(winner, file3);
+          expect(jB.seed).toBe(true);
+          expect(jB.sessionId).toBe(jA.sessionId);
+          const frameB = await makeFrame({ key, epoch: 1, account: env.accountId, device: secondDevice.deviceId, vault, file: file3, session: jB.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          winner.sendBinary(liveEncode(LIVE.update, { vault, sessionId: jB.sessionId }, frameB));
+          const storedB = await joinLive(winner, vault, file3, jB.sessionId);
+          expect(storedB.updates).toEqual([b64(frameB)]);
+
+          const jA2 = await joinLive(rejoined, vault, file3);
+          expect(jA2.seed).toBe(false);
+          expect(jA2.sessionId).toBe(jB.sessionId);
+          expect(jA2.updates).toEqual([b64(frameB)]);
+          const frameA = await makeFrame({ key, epoch: 1, account: env.accountId, device: established.deviceId, vault, file: file3, session: jA2.sessionId, counter: 1, kind: LIVE_KIND_Y_UPDATE });
+          rejoined.sendBinary(liveEncode(LIVE.update, { vault, sessionId: jA2.sessionId }, frameA));
+          const stored = await joinLive(rejoined, vault, file3, jA2.sessionId);
+          expect(stored.updates).toEqual([b64(frameB), b64(frameA)]);
+        } finally {
+          lost.destroy();
+          winner.destroy();
+          rejoined.destroy();
+        }
+      });
+
       it("L-S1-4 N updates add N to the vault's frame counter", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "counter-a");
         const vault = await newVault(a.session);
