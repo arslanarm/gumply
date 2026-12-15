@@ -115,6 +115,8 @@ export interface LiveBridgeDeps {
 }
 
 export interface LiveBridge {
+  /** #itkqkghg: the vault this bridge belongs to (the caller's vault must still be current). */
+  readonly vaultId: string;
   /** Join a page's room; resolves with the room id and the seed/bind role. */
   open(input: { path: string; fileId: string; readOnly: boolean }): Promise<{ sessionId: string; role: "seed" | "bind" }>;
   /** A local Yjs update from the renderer (the seed for role `seed`). */
@@ -288,6 +290,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   };
 
   return {
+    vaultId: deps.vaultId,
     async open({ path, fileId, readOnly }) {
       // Replacing an existing session for this path must not leak it (or its exclusion).
       // #4qkzg8zp: with no connection the join can't be sent; the page stays a normal page, now.

@@ -15,7 +15,22 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
+/** #itkqkghg: how long `sync.live.open` waits for the open vault's live bridge setup. */
+export const LIVE_BRIDGE_WAIT_MS = 30_000;
+const LIVE_BRIDGE_TIMEOUT = Symbol("live_bridge_wait_timeout");
+
+function bounded<T>(promise: Promise<T>, ms: number): Promise<T | typeof LIVE_BRIDGE_TIMEOUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<typeof LIVE_BRIDGE_TIMEOUT>((resolve) => {
+      timer = setTimeout(() => resolve(LIVE_BRIDGE_TIMEOUT), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; /** #itkqkghg: the live bridge of the open vault, once its setup settles (null when it can't be live). */ liveReady?: () => Promise<LiveBridge | null>; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -65,13 +80,36 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
     return live;
   };
+  const currentVaultId = async (): Promise<string | undefined> => {
+    const root = deps.currentRoot?.();
+    const host = deps.host?.();
+    if (!root || !host) return undefined;
+    return (await host.bindingFor(root).catch(() => undefined))?.vaultId;
+  };
 
   return {
     "sync.live.open": async (args) => {
       // Safety switch: live editing is off until L-E2E passes; every page syncs normally.
       // Fail closed: a caller that doesn't wire the switch gets live editing off.
       if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
-      const live = liveOrThrow();
+      // #itkqkghg: a page opened right after the vault is linked can reach this before main's live
+      // bridge is built; wait for that setup (bounded) rather than failing the open as not_ready.
+      let live = deps.live?.() ?? null;
+      if (!live && deps.liveReady) {
+        const ready = deps.liveReady().catch(() => null);
+        const waited = await bounded(ready, LIVE_BRIDGE_WAIT_MS);
+        if (waited === LIVE_BRIDGE_TIMEOUT) {
+          deps.liveLog?.("live_bridge_wait_timeout");
+          throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
+        }
+        live = waited;
+      }
+      if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      // #itkqkghg: the vault may have switched while the bridge was being set up; never hand a
+      // page of the current vault another vault's bridge (or a bridge with no vault).
+      if (typeof live.vaultId !== "string" || live.vaultId !== (await currentVaultId())) {
+        throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      }
       const path = String((args as { path: string }).path);
       // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
       let readOnly = true;

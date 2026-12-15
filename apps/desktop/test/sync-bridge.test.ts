@@ -429,6 +429,7 @@ describe("L-W1 live bridge commands", () => {
   it("dispatches to the live bridge", async () => {
     const calls: string[] = [];
     const live = {
+      vaultId: "v",
       open: async (input: { path: string; fileId: string; readOnly: boolean }) => {
         calls.push(`open:${input.path}:${input.fileId}:${input.readOnly}`);
         return { sessionId: "s", role: "bind" as const };
@@ -447,6 +448,8 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => live,
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => false,
       liveEnabled: () => true,
@@ -458,6 +461,43 @@ describe("L-W1 live bridge commands", () => {
     handlers["sync.live.close"]!({ path: "N.md", left: { v: 1, sv: "AA==", hash: "a".repeat(64) } });
     await handlers["sync.live.end"]!({ path: "N.md" });
     expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "close:N.md:aaaa", "end:N.md"]);
+  });
+
+  it("#itkqkghg: a page opened while the vault's live bridge is being set up waits for it", async () => {
+    const opened: string[] = [];
+    const live = {
+      vaultId: "v",
+      open: async (input: { path: string }) => {
+        opened.push(input.path);
+        return { sessionId: "s", role: "seed" as const };
+      },
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      outsideWrite: async () => undefined,
+      end: async () => undefined,
+      closeAll: async () => undefined,
+      moved: () => [],
+    };
+    let ready: (bridge: typeof live | null) => void = () => undefined;
+    const bridgeReady = new Promise<typeof live | null>((resolve) => { ready = resolve; });
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => null,
+      liveReady: () => bridgeReady,
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => true,
+    });
+    const opening = handlers["sync.live.open"]!({ path: "N.md" });
+    await Promise.resolve();
+    expect(opened).toEqual([]);
+    ready(live);
+    await expect(opening).resolves.toEqual({ sessionId: "s", role: "seed" });
+    expect(opened).toEqual(["N.md"]);
   });
 
   it("#n44wbb6y: a live code from the page reaches main's log; anything but a code is refused", async () => {
@@ -487,6 +527,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async () => {
           opened = true;
           return { sessionId: "s", role: "bind" as const };
@@ -499,6 +540,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => null,
       liveReadOnly: () => false,
       liveEnabled: () => true,
@@ -513,6 +556,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async (input: { readOnly: boolean }) => {
           seen.push(input.readOnly);
           return { sessionId: "s", role: "bind" as const };
@@ -525,6 +569,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => true,
       liveEnabled: () => true,
@@ -539,6 +585,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async (input: { readOnly: boolean }) => {
           seen.push(input.readOnly);
           return { sessionId: "s", role: "bind" as const };
@@ -551,6 +598,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => {
         throw new Error("role unavailable");
@@ -579,6 +628,7 @@ describe("L-W1 liveEditing safety gate", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async () => {
           opened = true;
           return { sessionId: "s", role: "seed" as const };
@@ -591,6 +641,8 @@ describe("L-W1 liveEditing safety gate", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => false,
       liveEnabled: () => false,

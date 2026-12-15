@@ -65,6 +65,8 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { createLiveBridgeGate } from "./sync/live-ready.js";
+import { errorCode } from "@gumply/sync-engine/log-place";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 import { startVaultLive, type LiveMapRequest } from "@gumply/sync-engine/live/vault-live";
 import { createLiveFolderGuard } from "./sync/live-folder-guard.js";
@@ -544,6 +546,8 @@ const vaultSwitcher = new VaultSwitcher<RunningServer>({
   close: async (closing) => {
     // The page still showing belongs to this server; its rail commands say "switching".
     server = null;
+    // A page opening while the vault switches must not get the old vault's live bridge.
+    await closeLiveBridge();
     if (syncHost && vaultPath) {
       clearSyncPreviews?.();
       syncTriggers?.stop();
@@ -903,14 +907,24 @@ let syncHostAccount = "";
 let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
+/** #itkqkghg: the open vault's live bridge setup, for a page opened before it has finished. */
+const liveReadyGate = createLiveBridgeGate();
 let liveOutsideWatchOff: Array<() => void> = [];
+/** Close the open vault's live bridge (awaiting its pages' left notes) and forget its setup (#itkqkghg). */
+async function closeLiveBridge(): Promise<void> {
+  const closing = liveBridge;
+  liveBridge = null;
+  liveReadyGate.clear();
+  for (const off of liveOutsideWatchOff) off();
+  liveOutsideWatchOff = [];
+  liveFolderGuard.closed();
+  if (!closing) return;
+  await closing.closeAll().catch((error: unknown) => logLine(`live_close_failed:${errorCode(error)}`));
+}
 /** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
 const liveFolderGuard = createLiveFolderGuard(() => {
   logLine("live: folder_replaced");
-  for (const off of liveOutsideWatchOff) off();
-  liveOutsideWatchOff = [];
-  void liveBridge?.closeAll();
-  liveBridge = null;
+  void closeLiveBridge();
 });
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /**
@@ -1064,62 +1078,72 @@ let sharedRetry: NodeJS.Timeout | null = null;
 
 /** W2's vault-open trigger: one round for the now-open bound vault. */
 async function runSyncHostForOpenVault(): Promise<void> {
-  await syncHostReady;
+  // #itkqkghg: from the first await (sync host ready, shared-vault linking) a page opened now must
+  // wait for the live bridge instead of failing as not_ready.
   const opening = vaultPath;
-  if (!(await sharedVaults().finish(opening))) {
-    if (sharedRetry) clearTimeout(sharedRetry);
-    sharedRetry = setTimeout(() => {
-      if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
-    }, SHARED_RETRY_MS);
-    sharedRetry.unref();
-    return;
+  const finishBridge = liveReadyGate.begin();
+  let keepPending = false;
+  try {
+    await syncHostReady;
+    if (!(await sharedVaults().finish(opening))) {
+      // The retry below will build the bridge; don't resolve an open still waiting with null.
+      keepPending = true;
+      if (sharedRetry) clearTimeout(sharedRetry);
+      sharedRetry = setTimeout(() => {
+        if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
+      }, SHARED_RETRY_MS);
+      sharedRetry.unref();
+      return;
+    }
+    // Switched away while it was linking: the new vault's own open starts its round.
+    if (vaultPath !== opening) return;
+    await runOpenVaultRound({
+      ready: syncHostReady,
+      host: () => syncHost,
+      openPath: () => vaultPath,
+      log: (code) => logLine(code),
+    });
+    const host = syncHost;
+    const store = server?.store;
+    const root = vaultPath;
+    if (!host || !store || !root) return;
+    const binding = await host.bindingFor(root).catch(() => undefined);
+    if (!binding || vaultPath !== root) return;
+    syncTriggers?.stop();
+    const setup = desktopSync;
+    if (!setup) return;
+    syncTriggers = startSyncTriggers({
+      root: () => vaultPath,
+      vaultId: () => binding.vaultId,
+      appliedSeq: () => host.appliedSeq(binding),
+      onAuthError: (error) => host.stopForAuth(binding, error),
+      onForbiddenClose: () => { void host.recheckShared().catch(() => undefined); },
+      onMembers: (vaultId) => { void host.refreshMemberNames(vaultId).catch(() => undefined); },
+      onInvite: (inviteId) => { if (mainWindow) publishSyncState(mainWindow, { kind: "invite", inviteId }); },
+      store,
+      run: () => host.run(binding),
+      baseUrl: () => setup.linkConnection().baseUrl(),
+      getAccessToken: () => setup.linkConnection().getAccessToken(),
+      getDeviceSession: () => setup.linkConnection().getDeviceSession(),
+      log: (code) => logLine(code),
+      // #pqr5yrq9: requests sent into a network that was gone are given up, so the next round can go.
+      onNetworkLost: () => {
+        const given = syncNetwork.abortWaiting();
+        if (given > 0) logLine(`sync_http_given_up:${given}`);
+      },
+    });
+    if (process.env.GUMPLY_SYNC_DEV === "1") {
+      // E2E/dev seam: simulate the network dropping so an edit stays outbox/`.ydoc`-only.
+      (globalThis as Record<string, unknown>).__gumplyDropLiveSocket = () => syncTriggers?.socket.drop();
+      // #4qkzg8zp: no connection for as long as a test needs (a drop reconnects within a second).
+      (globalThis as Record<string, unknown>).__gumplyHoldLiveSocket = (on: boolean) => syncTriggers?.socket.holdDown?.(on);
+      // #pqr5yrq9: what powerMonitor's resume does, for a test that can't sleep the machine.
+      (globalThis as Record<string, unknown>).__gumplyWakeLiveSocket = () => syncTriggers?.socket.wake();
+    }
+    await startLiveBridgeFor(binding, setup, host, store);
+  } finally {
+    if (!keepPending) finishBridge(vaultPath === opening ? liveBridge : null);
   }
-  // Switched away while it was linking: the new vault's own open starts its round.
-  if (vaultPath !== opening) return;
-  await runOpenVaultRound({
-    ready: syncHostReady,
-    host: () => syncHost,
-    openPath: () => vaultPath,
-    log: (code) => logLine(code),
-  });
-  const host = syncHost;
-  const store = server?.store;
-  const root = vaultPath;
-  if (!host || !store || !root) return;
-  const binding = await host.bindingFor(root).catch(() => undefined);
-  if (!binding || vaultPath !== root) return;
-  syncTriggers?.stop();
-  const setup = desktopSync;
-  if (!setup) return;
-  syncTriggers = startSyncTriggers({
-    root: () => vaultPath,
-    vaultId: () => binding.vaultId,
-    appliedSeq: () => host.appliedSeq(binding),
-    onAuthError: (error) => host.stopForAuth(binding, error),
-    onForbiddenClose: () => { void host.recheckShared().catch(() => undefined); },
-    onMembers: (vaultId) => { void host.refreshMemberNames(vaultId).catch(() => undefined); },
-    onInvite: (inviteId) => { if (mainWindow) publishSyncState(mainWindow, { kind: "invite", inviteId }); },
-    store,
-    run: () => host.run(binding),
-    baseUrl: () => setup.linkConnection().baseUrl(),
-    getAccessToken: () => setup.linkConnection().getAccessToken(),
-    getDeviceSession: () => setup.linkConnection().getDeviceSession(),
-    log: (code) => logLine(code),
-    // #pqr5yrq9: requests sent into a network that was gone are given up, so the next round can go.
-    onNetworkLost: () => {
-      const given = syncNetwork.abortWaiting();
-      if (given > 0) logLine(`sync_http_given_up:${given}`);
-    },
-  });
-  if (process.env.GUMPLY_SYNC_DEV === "1") {
-    // E2E/dev seam: simulate the network dropping so an edit stays outbox/`.ydoc`-only.
-    (globalThis as Record<string, unknown>).__gumplyDropLiveSocket = () => syncTriggers?.socket.drop();
-    // #4qkzg8zp: no connection for as long as a test needs (a drop reconnects within a second).
-    (globalThis as Record<string, unknown>).__gumplyHoldLiveSocket = (on: boolean) => syncTriggers?.socket.holdDown?.(on);
-    // #pqr5yrq9: what powerMonitor's resume does, for a test that can't sleep the machine.
-    (globalThis as Record<string, unknown>).__gumplyWakeLiveSocket = () => syncTriggers?.socket.wake();
-  }
-  await startLiveBridgeFor(binding, setup, host, store);
 }
 
 /** The page's current frontmatter prefix (through the closing fence), taken from the last
@@ -1203,9 +1227,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
 }
 
 async function closeSyncHost(): Promise<void> {
-  await liveBridge?.closeAll();
-  liveBridge = null;
-  liveFolderGuard.closed();
+  await closeLiveBridge();
   syncTriggers?.stop();
   syncTriggers = null;
   const host = syncHost;
@@ -1465,6 +1487,7 @@ function setUpSyncBridge(): void {
             shared: sharedVaults(),
             resumeShared: () => runSyncHostForOpenVault(),
             live: () => liveBridge,
+            liveReady: () => liveReadyGate.wait(),
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
             liveEnabled: () => liveEditingEnabled,
