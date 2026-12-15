@@ -753,6 +753,51 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
   };
   type Internals = { binding: Binding | null; remote: Remote | null; runRound: () => Promise<void>; roundNow: () => Promise<void>; activateBinding: () => Promise<void> };
 
+  it("#rwxt36fx: sync.state reports a stored binding's vault id before this.binding is loaded", async () => {
+    const parts = await fixture();
+    const sync = service(parts, { trigger: undefined, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
+    await expect(sync.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId });
+  });
+
+  it("#rwxt36fx: sync.live.open waits for the startup in flight instead of failing as not_live", async () => {
+    const parts = await fixture();
+    let finishDownload!: (ok: boolean) => void;
+    let binding: Binding | null = null;
+    const download = new Promise<boolean>((resolve) => { finishDownload = resolve; });
+    const sync = build(
+      {
+        store: {} as EngineVaultStore,
+        post: () => undefined,
+        auth: parts.auth,
+        remote: parts.remote,
+        currentBinding: async () => binding,
+        download: async () => {
+          const ok = await download;
+          binding = parts.binding;
+          return ok;
+        },
+      },
+      { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
+    );
+    created.push(sync);
+    const starting = sync.start();
+    let settled = "pending";
+    let failure: unknown = null;
+    const opening = sync.command("sync.live.open", { path: "Page.md" }).catch((error: unknown) => {
+      failure = error;
+      settled = "rejected";
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The open waits for the vault/startup instead of failing at once as not_live.
+    expect(settled).toBe("pending");
+    finishDownload(true);
+    await opening;
+    await starting;
+    expect(settled).toBe("rejected");
+    expect(failure).toMatchObject({ code: "not_live" });
+  });
+
   it("has no live editing with the kill switch off: the page stays a normal page", async () => {
     const parts = await fixture();
     const on = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });

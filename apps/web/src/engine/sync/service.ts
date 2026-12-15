@@ -147,6 +147,8 @@ export class BrowserSyncService {
   private role: Binding["role"] | undefined;
   /** The round in progress, to wait for. */
   private current: Promise<void> | null = null;
+  /** #rwxt36fx: the startup in flight, so a live open waits for it instead of failing as not_live. */
+  private liveStarting: Promise<void> | null = null;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -155,7 +157,13 @@ export class BrowserSyncService {
     this.auth = deps.auth ?? new WorkerAuth(config);
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    const run = this.startInner();
+    this.liveStarting = run.catch(() => undefined);
+    return run;
+  }
+
+  private async startInner(): Promise<void> {
     this.startedAs = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
@@ -364,8 +372,10 @@ export class BrowserSyncService {
   private async state(): Promise<BrowserAccountState> {
     // Signed out the binding isn't loaded, but the vault is still bound and named.
     const bound = this.binding ?? (await this.currentBinding().catch(() => null));
+    const account = await this.accountState();
     const vaultName = bound ? await readLocalVaultName(ROOT) : null;
-    return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}), ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
+    const vaultId = bound && (this.binding || account.phase === "ready") ? { vaultId: bound.vaultId } : {};
+    return { ...account, ...vaultId, ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
   }
 
   private socketEvent(event: unknown): void {
@@ -761,7 +771,17 @@ export class BrowserSyncService {
 
   async command(name: string, args: unknown): Promise<unknown> {
     if (name.startsWith("sync.live.")) {
-      // Off (kill switch), not synced, or not started yet: the page stays a normal page.
+      // #rwxt36fx: a page opened while the vault's sync service is still starting waits for the
+      // live bridge to be built rather than failing as not_live. Bounded so it cannot hang.
+      if (name === "sync.live.open" && !this.live && this.liveStarting) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          this.liveStarting.then(() => true),
+          new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 30_000); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        if (!finished) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      }
+      // Off (kill switch), not synced, or not started: the page stays a normal page.
       if (!this.live) throw Object.assign(new Error("not_live"), { code: "not_live" });
       return this.live.command(name, args);
     }
