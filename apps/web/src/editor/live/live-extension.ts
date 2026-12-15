@@ -353,6 +353,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let roomCame: () => void = () => undefined;
       // Set below: #5tuxvscu retries a failed open or a room that ended on ready/edit/focus.
       let armRetry: (allowTouch?: boolean) => void = () => undefined;
+      let readyOff: (() => void) | null = null;
+      let readyPending = false;
       /** The last unavailable reason shown for this page; a retry failing the same way stays quiet. */
       let shownUnavailable: string | null = null;
       /**
@@ -735,6 +737,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let opening = false;
       const stopWaiting = () => {
         waitBase = null;
+        readyOff?.();
+        readyOff = null;
+        readyPending = false;
         if (openTimer) clearTimeout(openTimer);
         openTimer = null;
         if (bindTimer) clearTimeout(bindTimer);
@@ -796,12 +801,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        * edit, focus or ready.
        */
       const REOPEN_ON_READY = new Set(["offline", "not_ready", "not_live"]);
-      let readyOff: (() => void) | null = null;
       let editorReadyOff: (() => void) | null = null;
       let focusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
-      let readyPending = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let retryTimes: number[] = [];
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
@@ -871,8 +874,18 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           armRetry(false);
           if (readyPending) { readyPending = false; requestRetry(); }
         } else if (outcome === "live") {
+          readyOff?.();
+          readyOff = null;
           readyPending = false;
         }
+      };
+      const listenReady = () => {
+        if (readyOff || !bridge.onReady || disposed) return;
+        readyOff = bridge.onReady(() => {
+          if (disposed) return;
+          if (retrying) { readyPending = true; return; }
+          if (retryArmed) requestRetry();
+        }) ?? null;
       };
       armRetry = (allowTouch = true) => {
         if (disposed || sessionEnded || retryArmed || retrying) return;
@@ -881,9 +894,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (!retryArmed) return;
           requestRetry();
         };
-        // Main's ready event is listened to for the page's whole life (so one arriving during an
-        // in-flight retry is not lost); edit/focus retries are allowed only once per arming (and
-        // never for not_live: live editing off is a normal state, not a slow start-up).
+        // Main's ready event stays listened to across an in-flight retry (so a reconnect is not
+        // lost); edit/focus retries are allowed only once per arming and never for not_live.
+        listenReady();
         if (allowTouch) {
           editorReadyOff = fire;
           editor.on("update", fire);
@@ -892,11 +905,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           window.addEventListener("focus", fire);
         }
       };
-      readyOff = bridge.onReady?.(() => {
-        if (disposed) return;
-        if (retrying) { readyPending = true; return; }
-        if (retryArmed) requestRetry();
-      }) ?? null;
 
       const startLive = async (): Promise<StartOutcome> => {
         const isRetry = retrying;
