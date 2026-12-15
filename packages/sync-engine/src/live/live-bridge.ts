@@ -116,7 +116,7 @@ export interface LiveBridgeDeps {
 
 export interface LiveBridge {
   /** #itkqkghg: the vault this bridge belongs to (the caller's vault must still be current). */
-  readonly vaultId?: string;
+  readonly vaultId: string;
   /** Join a page's room; resolves with the room id and the seed/bind role. */
   open(input: { path: string; fileId: string; readOnly: boolean }): Promise<{ sessionId: string; role: "seed" | "bind" }>;
   /** A local Yjs update from the renderer (the seed for role `seed`). */

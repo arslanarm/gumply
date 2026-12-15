@@ -106,8 +106,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       }
       if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
       // #itkqkghg: the vault may have switched while the bridge was being set up; never hand a
-      // page of the current vault another vault's bridge.
-      if (typeof live.vaultId === "string" && (await currentVaultId()) !== live.vaultId) {
+      // page of the current vault another vault's bridge (or a bridge with no vault).
+      if (typeof live.vaultId !== "string" || live.vaultId !== (await currentVaultId())) {
         throw Object.assign(new Error("not_ready"), { code: "not_ready" });
       }
       const path = String((args as { path: string }).path);

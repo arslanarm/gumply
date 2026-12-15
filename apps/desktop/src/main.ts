@@ -66,6 +66,7 @@ import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridgeGate } from "./sync/live-ready.js";
+import { errorCode } from "@gumply/sync-engine/log-place";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 import { startVaultLive, type LiveMapRequest } from "@gumply/sync-engine/live/vault-live";
 import { createLiveFolderGuard } from "./sync/live-folder-guard.js";
@@ -546,7 +547,7 @@ const vaultSwitcher = new VaultSwitcher<RunningServer>({
     // The page still showing belongs to this server; its rail commands say "switching".
     server = null;
     // A page opening while the vault switches must not get the old vault's live bridge.
-    closeLiveBridge();
+    await closeLiveBridge();
     if (syncHost && vaultPath) {
       clearSyncPreviews?.();
       syncTriggers?.stop();
@@ -909,19 +910,21 @@ let liveBridge: LiveBridge | null = null;
 /** #itkqkghg: the open vault's live bridge setup, for a page opened before it has finished. */
 const liveReadyGate = createLiveBridgeGate();
 let liveOutsideWatchOff: Array<() => void> = [];
-/** Close the open vault's live bridge and forget its pending setup (#itkqkghg). */
-function closeLiveBridge(): void {
-  for (const off of liveOutsideWatchOff) off();
-  liveOutsideWatchOff = [];
-  void liveBridge?.closeAll();
+/** Close the open vault's live bridge (awaiting its pages' left notes) and forget its setup (#itkqkghg). */
+async function closeLiveBridge(): Promise<void> {
+  const closing = liveBridge;
   liveBridge = null;
   liveReadyGate.clear();
+  for (const off of liveOutsideWatchOff) off();
+  liveOutsideWatchOff = [];
   liveFolderGuard.closed();
+  if (!closing) return;
+  await closing.closeAll().catch((error: unknown) => logLine(`live_close_failed:${errorCode(error)}`));
 }
 /** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
 const liveFolderGuard = createLiveFolderGuard(() => {
   logLine("live: folder_replaced");
-  closeLiveBridge();
+  void closeLiveBridge();
 });
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /**
@@ -1224,7 +1227,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
 }
 
 async function closeSyncHost(): Promise<void> {
-  closeLiveBridge();
+  await closeLiveBridge();
   syncTriggers?.stop();
   syncTriggers = null;
   const host = syncHost;

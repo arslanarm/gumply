@@ -429,6 +429,7 @@ describe("L-W1 live bridge commands", () => {
   it("dispatches to the live bridge", async () => {
     const calls: string[] = [];
     const live = {
+      vaultId: "v",
       open: async (input: { path: string; fileId: string; readOnly: boolean }) => {
         calls.push(`open:${input.path}:${input.fileId}:${input.readOnly}`);
         return { sessionId: "s", role: "bind" as const };
@@ -447,6 +448,8 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => live,
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => false,
       liveEnabled: () => true,
@@ -463,6 +466,7 @@ describe("L-W1 live bridge commands", () => {
   it("#itkqkghg: a page opened while the vault's live bridge is being set up waits for it", async () => {
     const opened: string[] = [];
     const live = {
+      vaultId: "v",
       open: async (input: { path: string }) => {
         opened.push(input.path);
         return { sessionId: "s", role: "seed" as const };
@@ -482,6 +486,8 @@ describe("L-W1 live bridge commands", () => {
       publish: () => undefined,
       live: () => null,
       liveReady: () => bridgeReady,
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => false,
       liveEnabled: () => true,
@@ -521,6 +527,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async () => {
           opened = true;
           return { sessionId: "s", role: "bind" as const };
@@ -533,6 +540,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => null,
       liveReadOnly: () => false,
       liveEnabled: () => true,
@@ -547,6 +556,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async (input: { readOnly: boolean }) => {
           seen.push(input.readOnly);
           return { sessionId: "s", role: "bind" as const };
@@ -559,6 +569,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => true,
       liveEnabled: () => true,
@@ -573,6 +585,7 @@ describe("L-W1 live bridge commands", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async (input: { readOnly: boolean }) => {
           seen.push(input.readOnly);
           return { sessionId: "s", role: "bind" as const };
@@ -585,6 +598,8 @@ describe("L-W1 live bridge commands", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => {
         throw new Error("role unavailable");
@@ -613,6 +628,7 @@ describe("L-W1 liveEditing safety gate", () => {
       setup: { state: async () => ({}) } as never,
       publish: () => undefined,
       live: () => ({
+        vaultId: "v",
         open: async () => {
           opened = true;
           return { sessionId: "s", role: "seed" as const };
@@ -625,6 +641,8 @@ describe("L-W1 liveEditing safety gate", () => {
         closeAll: async () => undefined,
         moved: () => [],
       }),
+      host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never,
+      currentRoot: () => "/vault",
       liveFileId: async () => "f",
       liveReadOnly: () => false,
       liveEnabled: () => false,
