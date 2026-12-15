@@ -2183,36 +2183,49 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       let listener: ((event: LiveEvent) => void) | null = null;
       const disk = { tags: [] as string[], body: "Alpha" };
       let shown = { tags: [] as string[], body: "Alpha" };
+      let dirty = false;
       let conflicts = 0;
       let opens = 0;
       let refreshCalls = 0;
-      let seeded = new Y.Doc();
+      const openedWithTags: string[] = [];
       let editor!: Editor;
+      let seeded = new Y.Doc();
       const bridge: LiveBridge = {
-        open: async () => ({ sessionId: `s${++opens}`, role: "seed" }),
+        open: async () => { opens += 1; openedWithTags.push(shown.tags.join(",")); return { sessionId: `s${opens}`, role: "seed" }; },
         update: (_path, update) => { Y.applyUpdate(seeded, unb64(update)); },
         awareness: () => undefined,
         close: () => undefined,
         subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
         onReady: () => () => undefined,
       };
-      const make = (body: string) => makeEditor(body, [
-        createLiveExtension({
-          pageId: "r",
-          path: "r.md",
-          kind: "page",
-          bridge,
-          // Autosave saves the body and preserves the page's properties (as the app does).
-          flushSaves: async () => { disk.body = readMarkdown(editor); return true; },
-          // The host reloads/remounts when disk is newer than the page's loaded state.
-          refreshBeforeReopen: async () => {
-            refreshCalls += 1;
-            if (disk.body === shown.body && disk.tags.join() === shown.tags.join()) return true;
-            conflicts += 0; // reload, not a conflict copy
-            return false;
-          },
-        }),
-      ]);
+      const make = (body: string) => {
+        const instance = makeEditor(body, [
+          createLiveExtension({
+            pageId: "r",
+            path: "r.md",
+            kind: "page",
+            bridge,
+            // Autosave saves the body; the server keeps the file's properties (A's tag).
+            flushSaves: async () => {
+              disk.body = readMarkdown(instance);
+              shown = { tags: [...disk.tags], body: disk.body };
+              dirty = false;
+              return true;
+            },
+            // The host sees disk is newer: with B's typing pending it adopts the newer disk version
+            // (so the save merges with A's property, no reload); otherwise it would reload/remount.
+            refreshBeforeReopen: async () => {
+              refreshCalls += 1;
+              if (disk.tags.join() === shown.tags.join()) return true;
+              if (!dirty) return false;
+              shown = { tags: [...disk.tags], body: shown.body };
+              return true;
+            },
+          }),
+        ]);
+        instance.on("update", ({ transaction }) => { if (transaction.docChanged) dirty = true; });
+        return instance;
+      };
       editor = make("Alpha");
       try {
         await tick();
@@ -2225,21 +2238,17 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await tick(100);
         editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
         await tick(RETRY_BACKOFF_MS);
-        // B's text was saved, the refresh saw a newer disk state, and no stale room was seeded.
-        expect(disk).toEqual({ tags: ["new"], body: "Alpha typed" });
-        expect(refreshCalls).toBe(1);
-        expect(opens).toBe(1);
-        expect(conflicts).toBe(0);
-        // Host reloads the latest saved page (A's property + B's text); the fresh editor seeds that.
-        editor.destroy();
-        shown = { tags: [...disk.tags], body: disk.body };
-        seeded = new Y.Doc();
-        editor = make(shown.body);
         await tick();
+        // B's save ran from A's disk version: B's text saved, A's tag kept, no conflict copy.
+        expect(disk).toEqual({ tags: ["new"], body: "Alpha typed" });
+        expect(shown).toEqual({ tags: ["new"], body: "Alpha typed" });
+        expect(refreshCalls).toBeGreaterThanOrEqual(2);
+        expect(conflicts).toBe(0);
+        // The reopened room seeded the fresh state (the second open saw the new property), and
+        // the page's document is not the stale copy.
         expect(opens).toBe(2);
+        expect(openedWithTags).toEqual(["", "new"]);
         expect(JSON.stringify(yDocToProsemirrorJSON(seeded, "prosemirror"))).toContain("Alpha typed");
-        expect(shown.tags).toEqual(["new"]);
-        expect(disk.tags).toEqual(["new"]);
       } finally {
         editor.destroy();
         vi.useRealTimers();

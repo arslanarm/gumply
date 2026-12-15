@@ -113,6 +113,7 @@ import { focusMainRegion, isFocusReturnTarget } from "./lib/focus-fallback.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { rememberedLivePageState } from "./editor/live/live-presence-core.js";
 import { pageReloadAllowed } from "./lib/live-reload.js";
+import { liveReopenNeedsReload } from "./lib/live-reopen-refresh.js";
 import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.js";
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
@@ -1325,17 +1326,26 @@ export function App() {
     }
     const meta = list.find((item) => item.id === id);
     if (!meta) return false;
-    if (meta.updated > loaded.updated) {
-      if (documentControls()?.isDirty()) return false;
-      const active = document.activeElement;
-      restoreSelection.current =
-        active instanceof HTMLElement && active.closest('[data-testid="editor-content"]')
-          ? (editorControls.current?.getSelection() ?? null)
-          : null;
-      requestPageReload();
-      return false;
+    if (!liveReopenNeedsReload(loaded.updated, meta.updated)) return true;
+    // Disk has a newer version (the other device's end commit). If the person typed meanwhile,
+    // keep their text: start the next save from the newer disk version so the server merges the
+    // body with the disk's properties (no reload, no conflict copy).
+    const controls = documentControls();
+    if (controls?.isDirty()) {
+      editorControls.current?.adoptVersion(meta.updated);
+      return true;
     }
-    return true;
+    if (controls?.freeze) {
+      controls.freeze();
+      reloadFrozen.current = { id, controls };
+    }
+    const active = document.activeElement;
+    restoreSelection.current =
+      active instanceof HTMLElement && active.closest('[data-testid="editor-content"]')
+        ? (editorControls.current?.getSelection() ?? null)
+        : null;
+    requestPageReload();
+    return false;
   }, [requestPageReload]);
 
   // Initial load: the server seeds a fresh vault; open its Welcome page once.

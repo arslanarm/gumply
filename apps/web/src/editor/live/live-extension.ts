@@ -358,6 +358,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let roomCame: () => void = () => undefined;
       // Set below: #5tuxvscu retries a failed open or a room that ended on ready/edit/focus.
       let armRetry: (allowTouch?: boolean) => void = () => undefined;
+      let refreshAfterEnded: () => void = () => undefined;
       let readyOff: (() => void) | null = null;
       let readyPending = false;
       /** The last unavailable reason shown for this page; a retry failing the same way stays quiet. */
@@ -727,7 +728,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           // #vg7dsqx9 / #icrzufn7: a full room refuses the join again; never loop reopen on it.
           const roomFull = event.reason === "refused" && event.code === "live_session_full";
-          if (ended && !sessionEnded && !roomFull) armRetry(true);
+          if (ended && !sessionEnded && !roomFull) refreshAfterEnded();
         }
       };
 
@@ -858,28 +859,32 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // An edit-triggered retry fires inside TipTap's update event: let the Editor's own
           // onUpdate queue its read first, so the flush below includes the key just typed.
           await Promise.resolve();
-          // The page is a normal one now: what was typed meanwhile goes to the file first, so the
-          // room's first state (compared with the file) never replaces text the file hasn't got.
-          const saved = await (options.flushSaves ?? (() => flushAllSaves()))().catch(() => false);
-          // Closed while the saves landed: it must not wait for a room again.
-          if (disposed) outcome = "done";
-          else if (!saved) {
-            liveLog("live_reopen_unsaved");
-            outcome = "retry-ready";
-          } else {
-            // #89eck9ze: after a room ended, never reopen a new room from the stale live doc;
-            // the host first brings in the latest saved state (disk/round). A pending reload
-            // destroys this editor; a failed refresh waits for main's ready.
-            let fresh = true;
-            if (needsRefresh) {
-              fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
-              if (disposed || sessionEnded) {
-                fresh = false;
-                outcome = "done";
-              }
-            }
-            if (fresh) {
+          // #89eck9ze: after a room ended, never reopen from the stale live doc; the host first
+          // brings in the latest saved state (disk/round), BEFORE we flush B's typing. A pending
+          // reload destroys this editor; a failed refresh waits for main's ready.
+          let fresh = true;
+          if (needsRefresh) {
+            fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
+            if (disposed || sessionEnded) {
+              fresh = false;
+              outcome = "done";
+            } else if (!fresh) {
+              liveLog("live_reopen_wait_refresh");
+              outcome = "retry-ready";
+            } else {
               needsRefresh = false;
+            }
+          }
+          if (fresh) {
+            // The page is a normal one now: what was typed meanwhile goes to the file first, so the
+            // room's first state (compared with the file) never replaces text the file hasn't got.
+            const saved = await (options.flushSaves ?? (() => flushAllSaves()))().catch(() => false);
+            // Closed while the saves landed: it must not wait for a room again.
+            if (disposed) outcome = "done";
+            else if (!saved) {
+              liveLog("live_reopen_unsaved");
+              outcome = "retry-ready";
+            } else {
               liveLog("live_reopen");
               opened = false;
               joined = false;
@@ -890,9 +895,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
               if (!readOnly && wasEditable) editor.setEditable(true);
               beginWait();
               outcome = await startLive();
-            } else if (!disposed && !sessionEnded) {
-              liveLog("live_reopen_wait_refresh");
-              outcome = "retry-ready";
             }
           }
         } finally {
@@ -948,6 +950,32 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           editorFocusOff = fire;
           editor.on("focus", fire);
         }
+      };
+
+      refreshAfterEnded = () => {
+        if (disposed || sessionEnded) return;
+        // Hold autosave while the host loads the latest saved page, so a key typed in this short
+        // window cannot save over A's end commit and conflict.
+        options.onWaiting?.(true);
+        void (async () => {
+          let fresh = true;
+          try {
+            fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
+          } finally {
+            if (!disposed) options.onWaiting?.(false);
+          }
+          if (disposed || sessionEnded) return;
+          liveLog(`live_ended_refresh:${fresh ? "ok" : "wait"}`);
+          if (fresh) {
+            // Keep needsRefresh: before any later reopen, check disk again (A's end commit may
+            // still be on its way when this first check ran).
+            armRetry(true);
+          } else {
+            // A reload/remount is pending (this editor goes away), or the refresh failed; if this
+            // editor stays, only ready may retry (the next reopen re-checks the disk first).
+            armRetry(false);
+          }
+        })();
       };
 
       const startLive = async (): Promise<StartOutcome> => {

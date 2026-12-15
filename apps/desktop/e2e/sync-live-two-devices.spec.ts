@@ -1256,6 +1256,39 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
+test("#89eck9ze: after a room ends, an edit typed right away and the other device's end-commit tag are both kept", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("AfterEnd");
+  const other = join(b.vault, "AfterEnd 0.md");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  const tagged = /^tags:(\n\s*- new| \[new\])$/m;
+  if (await a.window.getByTestId("property-value-tags").count() === 0) {
+    await a.window.getByTestId("property-add").click();
+    await a.window.getByTestId("property-add-input").fill("tags");
+    await a.window.getByTestId("property-add-input").press("Enter");
+  }
+  const tags = a.window.getByTestId("property-value-tags").locator("input");
+  await tags.fill("new");
+  await tags.press("Enter");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toMatch(tagged);
+
+  // A makes the last edit and leaves: the room ends under B with A's tag in the end commit.
+  await typeInto(a.window, " fromA");
+  await expect(editor(b.window)).toContainText("fromA", { timeout: 30_000 });
+  await openPage(a.window, "AfterEnd 1");
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+
+  // B types at once, before its open page has reloaded A's commit. After everything settles,
+  // B's file has both A's tag and B's text, and there is no conflict copy.
+  await typeInto(b.window, " rightAfter");
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
+  await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
+  await expect(editor(b.window)).toContainText("Second line. fromA rightAfter", { timeout: 30_000 });
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
 test("#4qkzg8zp: what is typed right after opening a live page is kept", async () => {
   test.setTimeout(420_000);
   const { a, b } = await syncedPages("Quick");
