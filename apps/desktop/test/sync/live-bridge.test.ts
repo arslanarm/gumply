@@ -944,11 +944,11 @@ describe("#kzkvfbg7: a live page's file moved by another device", () => {
     await socket.whenSent(LIVE_UPDATE);
     bridge.close("Ren 0.md");
     await state.when(
-      () => ({ calls, closed: events.filter((event) => event.event === "closed").map((event) => event.path) }),
+      () => ({ calls, closed: events.filter((event) => event.event === "closed").map((event) => (event as { path?: string }).path) }),
       (now) => now.calls.includes("close Renamed.md") && now.closed.length === 1,
     );
     expect(calls).toEqual(["open Ren 0.md", "moved Ren 0.md Renamed.md", "left room Renamed.md", "close Renamed.md"]);
-    expect(events.filter((event) => event.event === "closed").map((event) => event.path)).toEqual(["Ren 0.md"]);
+    expect(events.filter((event) => event.event === "closed").map((event) => (event as { path?: string }).path)).toEqual(["Ren 0.md"]);
   });
 
   it("another page opened under the old name is refused: the moved page's session and its text go on", async () => {
