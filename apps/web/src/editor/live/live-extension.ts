@@ -214,10 +214,9 @@ export const LIVE_WAIT_MS = 15_000;
  * margin so the bridge's own timeout code is the one reported.
  */
 export const LIVE_OPEN_WAIT_MS = 35_000;
-/** #icrzufn7: retries back off, and at most this many run in any window (until a live success/room change). */
+/** #icrzufn7: at least this long between open attempts, and at most this many attempts per page. */
 export const RETRY_BACKOFF_MS = 5_000;
-export const RETRY_WINDOW_MS = 60_000;
-export const RETRY_MAX_PER_WINDOW = 3;
+export const RETRY_MAX_ATTEMPTS = 5;
 
 /**
  * #n44wbb6y: a live code (counts only, never text, §1.3) in the page's console and, on the desktop,
@@ -694,7 +693,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // first so an old 15 s give-up cannot kill the retry's open. A retry on the next edit,
             // focus or ready opens a new session with what it holds (beginWait resets its base).
             stopWaiting();
-            retryTimes = [];
             if (retryTimer) clearTimeout(retryTimer);
             retryTimer = null;
             if (doc || awareness) unbind();
@@ -806,7 +804,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let retryArmed = false;
       let retrying = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
-      let retryTimes: number[] = [];
+      let openAttempts = 0;
+      let lastAttemptAt = -Infinity;
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
@@ -818,14 +817,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = null;
       };
-      /** One coalesced retry: minimum interval between attempts, capped in a rolling window. */
+      /** One coalesced retry: at least 5 s between open attempts; at most 5 attempts per page. */
       const requestRetry = () => {
         if (disposed || sessionEnded || retrying || retryTimer !== null) return;
+        if (openAttempts >= RETRY_MAX_ATTEMPTS) return;
         const now = Date.now();
-        retryTimes = retryTimes.filter((at) => now - at < RETRY_WINDOW_MS);
-        if (retryTimes.length >= RETRY_MAX_PER_WINDOW) return;
-        const last = retryTimes.at(-1);
-        const wait = last === undefined ? 0 : Math.max(0, last + RETRY_BACKOFF_MS - now);
+        const wait = Math.max(0, lastAttemptAt + RETRY_BACKOFF_MS - now);
         if (wait > 0) {
           retryTimer = setTimeout(() => {
             retryTimer = null;
@@ -833,11 +830,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }, wait);
           return;
         }
-        retryTimes.push(now);
         void reopen();
       };
       const reopen = async () => {
         if (disposed || retrying || sessionEnded) return;
+        if (openAttempts >= RETRY_MAX_ATTEMPTS) return;
+        openAttempts += 1;
+        lastAttemptAt = Date.now();
         retrying = true;
         disarmRetry();
         let outcome: StartOutcome = "done";
@@ -871,9 +870,17 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         // A failed retry waits for main's ready; only the first failure after opening/ending
         // allows an edit/focus retry (armed by the initial start/ended paths below).
         if (!disposed && (outcome === "retry" || outcome === "retry-ready")) {
-          armRetry(false);
-          if (readyPending) { readyPending = false; requestRetry(); }
+          if (openAttempts < RETRY_MAX_ATTEMPTS) {
+            armRetry(false);
+            if (readyPending) { readyPending = false; requestRetry(); }
+          } else {
+            readyOff?.();
+            readyOff = null;
+            readyPending = false;
+          }
         } else if (outcome === "live") {
+          openAttempts = 0;
+          lastAttemptAt = -Infinity;
           readyOff?.();
           readyOff = null;
           readyPending = false;
@@ -1024,7 +1031,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
-          retryTimes = [];
+          openAttempts = 0;
+          lastAttemptAt = -Infinity;
           clearUnavailable();
           emitPageState();
           if (isRetry) liveLog("live_reopen_ok");
@@ -1038,6 +1046,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
       };
       beginWait();
+      openAttempts = 1;
+      lastAttemptAt = Date.now();
       void startLive().then((outcome) => {
         if (outcome === "retry") armRetry(true);
         else if (outcome === "retry-ready") armRetry(false);
