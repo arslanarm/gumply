@@ -1279,15 +1279,10 @@ test("#89eck9ze: after a room ends, an edit typed right away and the other devic
   await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
 
   // A second outside change lands in the file's body too (as if A edited after the room ended)
-  // while B is about to type: B's save must not silently overwrite it.
+  // while B is about to type: B's save must not silently overwrite it. No wait for the poll here:
+  // B must still be on the old page, dirty, when the reopen asks for the latest state.
   await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
-  const currentMeta = async () => b.window.evaluate(async () => {
-    const list = (await (await fetch("/api/pages")).json()) as Array<{ id: string; updated: string }>;
-    return list.find((item) => item.id === "AfterEnd 0")?.updated ?? null;
-  });
-  const beforeExternal = await currentMeta();
   writeFileSync(other, readFileSync(other, "utf8").replace("Second line. fromA", "Second line. fromA A-after-end"));
-  await expect.poll(currentMeta, { timeout: 30_000 }).not.toBe(beforeExternal);
 
   // B types at once, before its open page has reloaded the newer file. Keep mine preserves B's
   // text in the file and A's newer body + tag in a conflict backup: both survive, nothing silent.
