@@ -1499,7 +1499,8 @@ describe("LiveSessions relay (L-W1)", () => {
       expect(kept).toHaveLength(1);
       expect(diverged).toEqual(["copy.md"]);
       const sessions = async () => (await outbox("A", "page-kept-once").load()).entries.map((entry) => entry.sessionId);
-      expect(await sessions()).not.toContain("an-earlier-room");
+      // #wwhkyrpt: the outbox prune write no longer holds the join; wait for the file, not the join.
+      await expect.poll(sessions).not.toContain("an-earlier-room");
       a.socket.drop();
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(kept).toHaveLength(1);
@@ -1520,9 +1521,9 @@ describe("LiveSessions relay (L-W1)", () => {
       const a = await peer(aDevice, "A", "File text", "page-two-rooms", { keepState });
       await a.session.start();
       expect(keptTexts).toEqual(["first room text"]);
-      const left = (await outbox("A", "page-two-rooms").load()).entries.map((entry) => entry.sessionId);
-      expect(left).toContain("room-two");
-      expect(left).not.toContain("room-one");
+      const left = async () => (await outbox("A", "page-two-rooms").load()).entries.map((entry) => entry.sessionId);
+      await expect.poll(left).toContain("room-two");
+      await expect.poll(left).not.toContain("room-one");
       a.session.stop();
       a.socket.stop();
     }, 20000);
@@ -1564,7 +1565,7 @@ describe("LiveSessions relay (L-W1)", () => {
       expect(kept).toEqual([]);
       expect(logs).toContain("live_earlier_saved:1");
       expect(logs).toContain("live_outbox_dropped:counter=0:state=0:other=1");
-      expect((await box.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
+      await expect.poll(async () => (await box.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
       a.session.stop();
       a.socket.stop();
     }, 20000);
@@ -1981,6 +1982,43 @@ describe("LiveSessions relay (L-W1)", () => {
     a.session.stop(); b.session.stop();
     a.socket.stop(); b.socket.stop();
   }, 30000);
+
+  it("#wwhkyrpt: a rejoin resends offline edits without waiting for the outbox prune write", async () => {
+    let hold = false;
+    let pruneStarted: () => void = () => undefined;
+    const pruning = new Promise<void>((resolve) => { pruneStarted = resolve; });
+    let release: () => void = () => undefined;
+    const pruned = new Promise<void>((resolve) => { release = resolve; });
+    const slowRemove = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async remove(ids) {
+        if (!hold) return inner.remove(ids);
+        pruneStarted();
+        await pruned;
+        return inner.remove(ids);
+      },
+    });
+    const a = await peer(aDevice, "A", "P", "page-slow-prune", { outboxWrap: slowRemove, retryMs: 500 });
+    await a.session.start();
+    await roomHas("page-slow-prune", "P");
+    const b = await peer(bDevice, "B", "P", "page-slow-prune");
+    await b.session.start();
+    // K reaches the room and is stored in the outbox, so the rejoin has an entry to prune.
+    a.page.text.insert(a.page.text.length, "K");
+    await waitFor(() => b.page.value() === "PK", 5000);
+    await expect.poll(async () => (await outbox("A", "page-slow-prune").load()).entries.length).toBeGreaterThan(0);
+    hold = true;
+    a.socket.drop();
+    await expect.poll(() => a.socket.isOpen()).toBe(false);
+    a.page.text.insert(a.page.text.length, "X");
+    await pruning;
+    // While the prune write is still held, the offline edit reaches the other device.
+    await waitFor(() => b.page.value() === "PKX", 5000);
+    release();
+    await expect.poll(async () => (await outbox("A", "page-slow-prune").load()).entries.length).toBe(1);
+    a.session.stop(); b.session.stop();
+    a.socket.stop(); b.socket.stop();
+  }, 20000);
 
   it("a page opened again while the last visit's save is still running resends the key typed offline", async () => {
     let open: () => void = () => undefined;

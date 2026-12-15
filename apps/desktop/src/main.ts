@@ -65,7 +65,7 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
-import { createLiveBridgeGate } from "./sync/live-ready.js";
+import { createLiveBridgeGate } from "@gumply/sync-engine/live/live-ready";
 import { errorCode } from "@gumply/sync-engine/log-place";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 import { startVaultLive, type LiveMapRequest } from "@gumply/sync-engine/live/vault-live";

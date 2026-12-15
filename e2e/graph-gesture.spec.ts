@@ -158,7 +158,7 @@ test('frames slower than the idle delay (DPR 2, 16× CPU) still draw no link mid
   const context = await browser.newContext({ baseURL: BASE_URL, deviceScaleFactor: 2, viewport: { width: 1280, height: 800 } });
   try {
     const page = await context.newPage();
-    const { canvas, lines, reset, linesMidGesture } = await openCounted(page);
+    const { canvas, lines, reset } = await openCounted(page);
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForTimeout(1_500);
@@ -167,9 +167,7 @@ test('frames slower than the idle delay (DPR 2, 16× CPU) still draw no link mid
     await reset();
     await wheelBurst(page, box, 6);
     // Each step's frame is now slower than the idle delay: still no link until the camera rests.
-    // Under 16× CPU the steps themselves can be stretched past the idle delay, a genuine rest like
-    // the first case; the guard skips only a pause that reached it, never a mid-gesture draw.
-    expect(await linesMidGesture('slow frames')).toBe(0);
+    expect(await lines()).toBe(0);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await expect.poll(lines, { timeout: 30_000 }).toBeGreaterThan(NOTES);
   } finally {

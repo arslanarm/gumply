@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLiveBridgeGate } from "../../src/sync/live-ready.js";
+import { createLiveBridgeGate } from "@gumply/sync-engine/live/live-ready";
 import { createC3Handlers, LIVE_BRIDGE_WAIT_MS } from "../../src/sync/bridge-handlers.js";
 
 describe("#itkqkghg: the live bridge setup gate", () => {
