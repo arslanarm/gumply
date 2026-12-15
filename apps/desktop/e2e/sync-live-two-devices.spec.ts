@@ -1229,6 +1229,32 @@ test("#5tuxvscu: a page opened at start-up, and right after a vault switch, goes
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
+test("#icrzufn7: after its room ended, the page rejoins on the next edit", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Rejoin");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
+  await typeInto(a.window, " fromA");
+  await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
+  await openPage(a.window, "Rejoin 1");
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+
+  // B's page is a normal one now; its next edit opens a new room by itself, with its text saved.
+  await typeInto(b.window, " afterEnd");
+  await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. fromA afterEnd");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("Second line. fromA afterEnd");
+
+  // A comes back: it joins B's new room, and typing crosses both ways again.
+  await openLive(a.window, "Rejoin 0");
+  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await typeInto(a.window, " fromA2");
+  await expect(editor(b.window)).toContainText("Second line. fromA afterEnd fromA2", { timeout: 30_000 });
+  await typeInto(b.window, " fromB2");
+  await expect(editor(a.window)).toContainText("Second line. fromA afterEnd fromA2 fromB2", { timeout: 30_000 });
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
 test("#4qkzg8zp: what is typed right after opening a live page is kept", async () => {
   test.setTimeout(420_000);
   const { a, b } = await syncedPages("Quick");
