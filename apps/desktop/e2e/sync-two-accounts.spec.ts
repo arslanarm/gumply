@@ -567,9 +567,10 @@ test('a reader who watches a live page keeps following the owner, with no confli
   const copies = () => readdirSync(folder).filter((name) => name.includes('Gumply sync conflict'));
   const synced = readFileSync(fileB);
 
-  // Both on the page; the reader sees the owner type, live.
-  await open(a.window, pageId);
+  // Both on the page; the reader sees the owner type, live. The reader opens first, so its join
+  // makes the still-empty room the owner must then seed (#vk3am832).
   await open(b.window, pageId);
+  await open(a.window, pageId);
   await expect(editor(b.window)).toHaveAttribute('contenteditable', 'false', { timeout: 30_000 });
   await editor(a.window).getByText('Second paragraph.').click();
   await a.window.keyboard.press('End');
