@@ -2046,6 +2046,7 @@ export class VaultSync {
         continue;
       }
       const handoffCopy = item.file ? localOriginFor(copyOrigins, item.file.path) : undefined;
+      const copy = handoffCopy && handoffCopy.base === item.change.hash ? handoffCopy : undefined;
       index = upsertRow(index, {
         fileId: item.change.fileId,
         path: item.change.path,
@@ -2054,7 +2055,7 @@ export class VaultSync {
         base: item.change.hash,
         blobId: item.change.blobId,
         epoch: item.change.epoch,
-        ...(handoffCopy ? { copy: handoffCopy } : {}),
+        ...(copy ? { copy } : {}),
       });
       if (item.bytes) await baseCache.put(item.change.kind, item.bytes).catch(() => undefined);
     }
@@ -2169,7 +2170,9 @@ function withScan(index: LocalIndexData, files: readonly ScannedFile[]): LocalIn
   for (const row of index.rows) {
     const file = byPath.get(row.localPath) ?? byPath.get(row.path);
     if (!file) continue;
-    next = upsertRow(next, { ...row, scanSize: file.size, scanMtimeMs: file.mtimeMs, scanCtimeMs: file.ctimeMs, scanIno: file.ino, scanHash: file.hash, scanAt: file.scanAt });
+    const { copy: rowCopy, ...rest } = row;
+    const keepCopy = rowCopy !== undefined && file.hash === rowCopy.base;
+    next = upsertRow(next, { ...rest, ...(keepCopy ? { copy: rowCopy } : {}), scanSize: file.size, scanMtimeMs: file.mtimeMs, scanCtimeMs: file.ctimeMs, scanIno: file.ino, scanHash: file.hash, scanAt: file.scanAt });
   }
   return next;
 }
