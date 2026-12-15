@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { startTestSyncServer, type TestSyncServer } from '../../../packages/sync-test-server/src/index.js';
-import { removeScratch } from './support/teardown';
+import { closeApp, removeScratch, teardownStep } from './support/teardown';
 import { scratchRoot } from '../../../test-support/scratch-dir';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
@@ -62,12 +62,16 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
-  await server?.close().catch(() => undefined);
-  server = null;
-  await issuer?.close().catch(() => undefined);
-  issuer = null;
-  removeScratch(scratch, testInfo);
+  // #dnxgv4cb: every step is bounded and logged, and the tree goes even when a close hangs.
+  try {
+    while (apps.length > 0) await closeApp(apps.pop()!, `app ${apps.length + 1}`);
+    await teardownStep("server", () => server?.close());
+    await teardownStep("issuer", () => issuer?.close());
+  } finally {
+    server = null;
+    issuer = null;
+    removeScratch(scratch, testInfo);
+  }
 });
 
 function isolatedEnv(name: string): Record<string, string> {

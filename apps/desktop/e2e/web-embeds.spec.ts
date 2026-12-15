@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
-import { removeScratch } from './support/teardown';
+import { closeApp, removeScratch, teardownStep } from './support/teardown';
 import { scratchRoot } from '../../../test-support/scratch-dir';
 import { startWebEmbedFixtures, type WebEmbedFixtures } from './support/web-embed-fixtures';
 
@@ -35,10 +35,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  await app?.close().catch(() => undefined);
-  app = null;
-  await fixtures.close();
-  removeScratch(scratch, testInfo);
+  // #dnxgv4cb: every step is bounded and logged, and the tree goes even when a close hangs.
+  try {
+    if (app) await closeApp(app, 'app');
+    await teardownStep('fixtures', () => fixtures.close());
+  } finally {
+    app = null;
+    removeScratch(scratch, testInfo);
+  }
 });
 
 function isolatedEnv(): Record<string, string> {

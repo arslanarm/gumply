@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { ChildProcess } from "node:child_process";
-import type { TestInfo } from "@playwright/test";
+import { expect, type ElectronApplication, type TestInfo } from "@playwright/test";
 
 /** Kill if needed, then wait for exit (bounded; a process that ignores SIGKILL is not ours to fix). */
 export async function stopProcess(child: ChildProcess, timeoutMs = 10_000): Promise<void> {
@@ -20,15 +20,88 @@ export async function stopProcess(child: ChildProcess, timeoutMs = 10_000): Prom
   ]);
 }
 
+/** #dnxgv4cb: how long one teardown step may take before it is given up (an app: then killed). */
+export const TEARDOWN_STEP_MS = 30_000;
+
+/**
+ * #dnxgv4cb: one teardown step, bounded and logged with its time (`teardown <step>: done in <ms> ms`),
+ * so a hang says which step held it. On timeout `onTimeout` runs (an app: kill its process) and the
+ * teardown goes on. A step that throws is logged and the teardown goes on too.
+ */
+export async function teardownStep(
+  step: string,
+  run: () => Promise<unknown> | undefined,
+  onTimeout?: () => Promise<void>,
+  timeoutMs = TEARDOWN_STEP_MS,
+): Promise<void> {
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = await Promise.race([
+    Promise.resolve(run()).then(
+      () => "done",
+      (error: unknown) => `failed (${error instanceof Error ? error.name : typeof error})`,
+    ),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (outcome !== "timeout") {
+    console.log(`teardown ${step}: ${outcome} in ${Date.now() - started} ms`);
+    return;
+  }
+  console.log(`teardown ${step}: timed out after ${Date.now() - started} ms`);
+  await onTimeout?.();
+}
+
+/**
+ * #dnxgv4cb: close an app (bounded). One that doesn't close in time is killed by its PID, logged, and
+ * the test fails (softly: the rest of the teardown still runs). A quit that never ends is an app bug
+ * (a dialog nobody answers), so it must not pass quietly once the kill unblocks the teardown.
+ */
+export async function closeApp(app: ElectronApplication, label: string): Promise<void> {
+  let child: ChildProcess;
+  try {
+    child = app.process();
+  } catch {
+    // Closed by the test already (a device that goes off and comes back): nothing to close.
+    console.log(`teardown close ${label}: already closed`);
+    return;
+  }
+  let killed = false;
+  await teardownStep(`close ${label}`, () => app.close(), async () => {
+    console.log(`teardown close ${label}: killing pid ${child.pid}`);
+    killed = true;
+    await stopProcess(child);
+  });
+  expect.soft(killed, `${label} didn't close within ${TEARDOWN_STEP_MS / 1000} s and was killed (see its main.log)`).toBe(false);
+}
+
 const failed = (testInfo: TestInfo) => testInfo.status !== testInfo.expectedStatus;
+
+/** Bytes under `path` (files only; links are not followed). */
+function treeBytes(path: string): number {
+  let total = 0;
+  for (const entry of readdirSync(path, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    try {
+      total += statSync(join(entry.parentPath, entry.name)).size;
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return total;
+}
 
 /**
  * Remove a scratch tree; retries cover an app that was still flushing when it exited.
- * With `KEEP_USERDATA_ON_FAILURE=1`, a failed test's tree (user data, vaults) is kept and its path printed.
+ * With `KEEP_USERDATA_ON_FAILURE=1`, a failed test's tree (user data, vaults) is kept and its path
+ * and size printed: on tmpfs it holds memory until someone removes it (#dnxgv4cb).
  */
 export function removeScratch(path: string, testInfo?: TestInfo): void {
   if (testInfo && failed(testInfo) && process.env.KEEP_USERDATA_ON_FAILURE === "1") {
-    console.log(`KEEP_USERDATA_ON_FAILURE: kept ${path} for "${testInfo.title}"`);
+    const mb = existsSync(path) ? (treeBytes(path) / 1024 / 1024).toFixed(1) : "0";
+    console.log(`KEEP_USERDATA_ON_FAILURE: kept ${path} (${mb} MB) for "${testInfo.title}"`);
     return;
   }
   rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

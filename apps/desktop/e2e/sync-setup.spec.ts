@@ -1,4 +1,4 @@
-import { removeScratch } from './support/teardown';
+import { closeApp, removeScratch, teardownStep } from './support/teardown';
 import { scratchRoot } from '../../../test-support/scratch-dir';
 /**
  * C3: first-device setup in the real desktop app, against a real sync API
@@ -55,14 +55,19 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  await app?.close().catch(() => undefined);
-  app = null;
-  while (others.length > 0) await others.pop()!.close().catch(() => undefined);
-  await server?.close().catch(() => undefined);
-  server = null;
-  await issuer?.close().catch(() => undefined);
-  issuer = null;
-  removeScratch(scratch, testInfo);
+  // #dnxgv4cb: every step is bounded and logged, and the tree goes even when a close hangs.
+  try {
+    if (app) await closeApp(app, "app");
+    app = null;
+    while (others.length > 0) await closeApp(others.pop()!, `other ${others.length + 1}`);
+    await teardownStep("server", () => server?.close());
+    await teardownStep("issuer", () => issuer?.close());
+  } finally {
+    app = null;
+    server = null;
+    issuer = null;
+    removeScratch(scratch, testInfo);
+  }
 });
 
 function isolatedEnv(name = ""): Record<string, string> {
