@@ -567,6 +567,9 @@ test('13. a website page: fills the area, cards, Esc, switch-off, relaunch, byte
 
   // With the embeds switch off, the fixture server gets no request.
   await page.getByTestId('page-item-Site').click();
+  // The fixture counts a request when it arrives. Sample only once the Site frame shows its
+  // page, so its own load is already counted (#rb3dhmh8).
+  await expect(page.frameLocator('.website-page iframe').locator('h1')).toHaveText('ok.gumply.test');
   const requestsBefore = fixtures.requests;
   await page.evaluate(() => {
     localStorage.setItem('gumply:webEmbeds', 'off');
