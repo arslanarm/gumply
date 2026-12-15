@@ -151,8 +151,6 @@ export interface EditorControls {
   applyOwnRewrite: (written: string, updated: string, from: string | undefined) => Promise<boolean>;
   /** Force-save the current buffer after a conflict ("Keep mine"). */
   keepMine: () => Promise<void>;
-  /** #89eck9ze: a newer saved version is on disk; the next save starts from it (keeps local text). */
-  adoptVersion: (version: string) => void;
   /**
    * The file was recreated from this buffer (Restore page): adopt its version
    * and save anything still pending against it, without a remount.
@@ -1313,7 +1311,6 @@ export function Editor({
       },
       flush: () => autosave.flush(),
       retrySave: () => autosave.retryWith(() => readMarkdown(editor)),
-      adoptVersion: (version) => { versionRef.current = version; },
       retire: () => autosave.retire(),
       // No update event: a freeze is not an edit (it would schedule a save). #gb77kfhz: commands
       // (toolbar, palette, menus) are refused too, not only keys.

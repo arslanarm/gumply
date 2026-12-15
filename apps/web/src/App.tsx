@@ -1328,11 +1328,15 @@ export function App() {
     if (!meta) return false;
     if (!liveReopenNeedsReload(loaded.updated, meta.updated)) return true;
     // Disk has a newer version (the other device's end commit). If the person typed meanwhile,
-    // keep their text: start the next save from the newer disk version so the server merges the
-    // body with the disk's properties (no reload, no conflict copy).
+    // never bypass the outside-change check: Keep mine force-saves B's buffer while the server
+    // keeps the disk version byte-exact in `.gumply/conflicts/` (no silent overwrite / no loss).
     const controls = documentControls();
     if (controls?.isDirty()) {
-      editorControls.current?.adoptVersion(meta.updated);
+      try {
+        await controls.keepMine();
+      } catch {
+        return false;
+      }
       return true;
     }
     if (controls?.freeze) {

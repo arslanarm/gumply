@@ -1234,6 +1234,8 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   const { a, b, file } = await openLivePage("Rejoin");
   const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
   const bStates = await recordLiveStates(b.window);
+  const bLog = join(b.userData, "logs", "main.log");
+  const bLogged = (code: string) => () => (existsSync(bLog) ? readFileSync(bLog, "utf8").includes(code) : false);
   // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
   await typeInto(a.window, " fromA");
   await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
@@ -1246,7 +1248,7 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
   await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
-  // B's rejoin may come from reopening in place or from the latest-state reload/remount after ended.
+  await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
 
   // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
   await openPage(b.window, "Rejoin 1");
@@ -1276,11 +1278,27 @@ test("#89eck9ze: after a room ends, an edit typed right away and the other devic
   await openPage(a.window, "AfterEnd 1");
   await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
 
-  // B types at once, before its open page has reloaded A's commit. After everything settles,
-  // B's file has both A's tag and B's text, and there is no conflict copy.
+  // A second outside change lands in the file's body too (as if A edited after the room ended)
+  // while B is about to type: B's save must not silently overwrite it.
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
+  const currentMeta = async () => b.window.evaluate(async () => {
+    const list = (await (await fetch("/api/pages")).json()) as Array<{ id: string; updated: string }>;
+    return list.find((item) => item.id === "AfterEnd 0")?.updated ?? null;
+  });
+  const beforeExternal = await currentMeta();
+  writeFileSync(other, readFileSync(other, "utf8").replace("Second line. fromA", "Second line. fromA A-after-end"));
+  await expect.poll(currentMeta, { timeout: 30_000 }).not.toBe(beforeExternal);
+
+  // B types at once, before its open page has reloaded the newer file. Keep mine preserves B's
+  // text in the file and A's newer body + tag in a conflict backup: both survive, nothing silent.
   await typeInto(b.window, " rightAfter");
   await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
   await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
+  const backups = readdirSync(join(b.vault, ".gumply", "conflicts")).filter((name) => name.endsWith(".md"));
+  expect(backups.length).toBeGreaterThan(0);
+  const backupText = backups.map((name) => readFileSync(join(b.vault, ".gumply", "conflicts", name), "utf8")).join("\n");
+  expect(backupText).toContain("A-after-end");
+  expect(backupText).toMatch(tagged);
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
   await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
   await expect(editor(b.window)).toContainText("Second line. fromA rightAfter", { timeout: 30_000 });
