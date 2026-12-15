@@ -460,6 +460,40 @@ describe("L-W1 live bridge commands", () => {
     expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "close:N.md:aaaa", "end:N.md"]);
   });
 
+  it("#itkqkghg: a page opened while the vault's live bridge is being set up waits for it", async () => {
+    const opened: string[] = [];
+    const live = {
+      open: async (input: { path: string }) => {
+        opened.push(input.path);
+        return { sessionId: "s", role: "seed" as const };
+      },
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      outsideWrite: async () => undefined,
+      end: async () => undefined,
+      closeAll: async () => undefined,
+      moved: () => [],
+    };
+    let ready: (bridge: typeof live | null) => void = () => undefined;
+    const bridgeReady = new Promise<typeof live | null>((resolve) => { ready = resolve; });
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => null,
+      liveReady: () => bridgeReady,
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => true,
+    });
+    const opening = handlers["sync.live.open"]!({ path: "N.md" });
+    await Promise.resolve();
+    expect(opened).toEqual([]);
+    ready(live);
+    await expect(opening).resolves.toEqual({ sessionId: "s", role: "seed" });
+    expect(opened).toEqual(["N.md"]);
+  });
+
   it("#n44wbb6y: a live code from the page reaches main's log; anything but a code is refused", async () => {
     for (const code of ["live_wait_gave_up:open=done:joined=1", "live_open_failed:vault_not_found", "live_typed_unmerged", "live_open_failed:e2big_409"]) {
       expect(validateSyncCommand("sync.live.log", { code })).toEqual({ command: "sync.live.log", args: { code } });

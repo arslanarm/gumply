@@ -15,7 +15,7 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; /** #itkqkghg: the live bridge of the open vault, once its setup settles (null when it can't be live). */ liveReady?: () => Promise<LiveBridge | null>; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -71,7 +71,10 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       // Safety switch: live editing is off until L-E2E passes; every page syncs normally.
       // Fail closed: a caller that doesn't wire the switch gets live editing off.
       if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
-      const live = liveOrThrow();
+      // #itkqkghg: a page opened right after the vault is linked can reach this before main's live
+      // bridge is built; wait for that setup rather than failing the open as not_ready.
+      const live = deps.live?.() ?? (deps.liveReady ? await deps.liveReady().catch(() => null) : null);
+      if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
       const path = String((args as { path: string }).path);
       // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
       let readOnly = true;
