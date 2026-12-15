@@ -1794,12 +1794,36 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
-    it("an open that fails logs its code", async () => {
+    it("an open that the server refuses logs its code as live_refused", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      const page = waitingPage("Alpha", async () => ({ error: "vault_not_found" }));
+      const page = waitingPage("Alpha", async () => ({ error: "vault_not_found", refused: true }));
       try {
         await settle();
         expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_refused:vault_not_found");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("a refused join with a new server 4xx code is still named live_refused (no name list)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", async () => ({ error: "brand_new_refusal", refused: true }));
+      try {
+        await settle();
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_refused:brand_new_refusal");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("an open that is not a server refusal logs live_open_failed", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", async () => ({ error: "offline" }));
+      try {
+        await settle();
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_open_failed:offline");
       } finally {
         page.done();
         warn.mockRestore();

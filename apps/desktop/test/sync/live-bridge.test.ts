@@ -219,7 +219,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       emit: () => undefined,
       onPageOpen: (path) => opened.push(path),
     });
-    await expect(bridge.open({ path: "Note.md", fileId: "f", readOnly: false })).rejects.toMatchObject({ code: "bad_live_frame" });
+    await expect(bridge.open({ path: "Note.md", fileId: "f", readOnly: false })).rejects.toMatchObject({ code: "bad_live_frame", refused: true });
     expect(opened).toEqual([]);
   }, 10000);
 

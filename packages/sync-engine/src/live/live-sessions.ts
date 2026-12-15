@@ -870,8 +870,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const refused = header.type === LIVE_JOIN && typeof header.status === "number" && header.status < 500;
         const code = logCode(header.error, "unknown");
         if (header.id === joinId && !startSettled) {
-          // #sy2rben6: a refused join keeps its code on the error, so the page names it (`live_refused:<code>`).
-          rejectStart?.(Object.assign(new Error(`live join failed: ${header.error ?? "unknown"}`), { code }));
+          // #sy2rben6: a refused join keeps its code and refusal flag on the error, so the page
+          // names it (`live_refused:<code>`) without a hard-coded list of server codes.
+          rejectStart?.(Object.assign(new Error(`live join failed: ${header.error ?? "unknown"}`), { code, ...(refused ? { refused: true } : {}) }));
         } else if (header.id === joinId && refused) {
           // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile), or this device may
           // no longer join it. Staying "live" would send into nothing: end the page like any ended

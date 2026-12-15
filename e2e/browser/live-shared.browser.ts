@@ -406,6 +406,16 @@ test.describe("#sy2rben6: shared vault live in the browser", () => {
       await owner.keyboard.type(" owner edits", { delay: 10 });
       await expect(member.getByTestId("editor").locator(".ProseMirror")).toContainText("owner edits", { timeout: 40_000 });
       await expect(member.getByTestId("editor").locator(".ProseMirror")).toHaveAttribute("contenteditable", "false");
+      // The reader's page follows the room on screen but never writes a local edit: the stored
+      // page keeps the synced text (no reader `updated:` save that would clash with the owner).
+      await member.waitForTimeout(2_000);
+      const stored = await member.evaluate(async (id) => {
+        const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+        const response = await hook(`/api/pages/${encodeURIComponent(id)}`);
+        return (await response.json()) as { content: string; updated: string };
+      }, memberPageId);
+      expect(stored.content).toContain(PAGE_TEXT);
+      expect(stored.content).not.toContain("owner edits");
       test.info().annotations.push({ type: "live-logs", description: JSON.stringify(logs) });
     } finally {
       await run.cleanup();

@@ -53,7 +53,7 @@ export interface LiveOpenResult {
 }
 
 export interface LiveBridge {
-  open(input: { path: string }): Promise<LiveOpenResult | { error: string }>;
+  open(input: { path: string }): Promise<LiveOpenResult | { error: string; refused?: boolean }>;
   update(path: string, update: string): void | Promise<void>;
   awareness(path: string, awareness: string): void | Promise<void>;
   /** `left`: #2cfkvgw7, the editor's report of its room doc, for the sync round. */
@@ -103,7 +103,8 @@ export function windowLiveBridge(): LiveBridge | null {
         result = await syncCommand<unknown>("sync.live.open", input);
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
-        return { error: typeof code === "string" ? code : "live_unavailable" };
+        const refused = (error as { refused?: unknown } | null)?.refused === true;
+        return { error: typeof code === "string" ? code : "live_unavailable", ...(refused ? { refused: true } : {}) };
       }
       if (!result || typeof result !== "object" || typeof (result as { sessionId?: unknown }).sessionId !== "string") {
         return { error: ((result as { error?: string } | null)?.error) ?? "live_unavailable" };
@@ -792,9 +793,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
             // #n44wbb6y: a code only (§1.3), so a report says why the page isn't live.
-            // #sy2rben6: a server refusal is named `live_refused:<code>`; anything else is an open failure.
-            const refused = result.error === "vault_not_found" || result.error === "session_not_found" || result.error === "bad_live_message" || result.error === "not_member" || result.error === "vault_role_required";
-            liveLog(`${refused ? "live_refused" : "live_open_failed"}:${result.error}`);
+            // #sy2rben6: the session says whether the server refused the join for good (4xx);
+            // any code it returns is then named `live_refused:<code>`, not a fixed name list.
+            liveLog(`${result.refused === true ? "live_refused" : "live_open_failed"}:${result.error}`);
             buffering = false;
             buffered.length = 0;
             unsubscribe?.();

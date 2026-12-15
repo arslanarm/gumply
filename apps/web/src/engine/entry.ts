@@ -140,6 +140,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
         ok: false,
         error: (error as Error)?.message ?? "command_failed",
         code: (error as { code?: unknown })?.code ?? "command_failed",
+        ...((error as { refused?: unknown })?.refused === true ? { refused: true } : {}),
       });
     }
     return;

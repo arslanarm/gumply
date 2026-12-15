@@ -41,7 +41,8 @@ export function installBrowserSyncBridge(): void {
         return { ok: true, result };
       } catch (error) {
         const code = (error as { code?: unknown }).code;
-        return { ok: false, error: typeof code === "string" ? code : "sync_command_failed" };
+        const refused = (error as { refused?: unknown }).refused === true;
+        return { ok: false, error: typeof code === "string" ? code : "sync_command_failed", ...(refused ? { refused: true } : {}) };
       }
     },
   };

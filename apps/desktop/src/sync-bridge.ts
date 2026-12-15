@@ -37,7 +37,8 @@ export function installSyncBridge(options: SyncBridgeOptions): void {
       options.log(syncCommandFailureLog(parsed.command, error));
       const code = (error as { code?: unknown } | undefined)?.code;
       const vaultId = (error as { vaultId?: unknown } | undefined)?.vaultId;
-      return { error: typeof code === "string" ? code : "failed", ...(typeof vaultId === "string" ? { vaultId } : {}) };
+      const refused = (error as { refused?: unknown } | undefined)?.refused === true;
+      return { error: typeof code === "string" ? code : "failed", ...(refused ? { refused: true } : {}), ...(typeof vaultId === "string" ? { vaultId } : {}) };
     }
   });
 }
