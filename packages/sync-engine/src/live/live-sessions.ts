@@ -869,6 +869,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         // A join refused for good (4xx): the room is gone, or this device may no longer join it.
         const refused = header.type === LIVE_JOIN && typeof header.status === "number" && header.status < 500;
         const code = logCode(header.error, "unknown");
+        // #vg7dsqx9: the room is full and refused this update. The frame is already in the outbox;
+        // end the live session like a refused rejoin so the page saves and syncs normally, and
+        // tell the page why (a code only).
+        const sessionFull = header.id === joinId && header.type !== LIVE_JOIN && header.status === 409 && code === "live_session_full";
         if (header.id === joinId && !startSettled) {
           // #sy2rben6: a refused join keeps its code and refusal flag on the error, so the page
           // names it (`live_refused:<code>`) without a hard-coded list of server codes.
@@ -878,6 +882,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
           // no longer join it. Staying "live" would send into nothing: end the page like any ended
           // room, which saves what is in it and syncs it. A server error (5xx) leaves it to the next try.
           deps.log?.(`live_refused:${code}`);
+          deps.onEnded?.(0, "refused", code);
+        } else if (sessionFull) {
+          deps.log?.("live_session_full");
           deps.onEnded?.(0, "refused", code);
         } else {
           deps.log?.(`live_error:${logCode(header.error, "unknown")}`);
