@@ -517,6 +517,17 @@ async function openLivePage(prefix: string) {
   return { a, b, file };
 }
 
+/**
+ * Each device leaves the live page for a page of its own: A for a new one, B for `page`. On one
+ * page together they'd start a room, which stays up as long as both are in it (#7d9z4jjh), and
+ * `idleOnBoth` would race its end.
+ */
+async function leaveApart(a: { window: Page }, b: { window: Page }, page: string) {
+  await createPages(a.window, 1, "Elsewhere");
+  await openPage(a.window, "Elsewhere 0");
+  await openPage(b.window, page);
+}
+
 const conflictCopies = (vault: string) => readdirSync(vault).filter((name) => /sync conflict/i.test(name));
 
 test("L-E3b C: tags changed outside are taken into a live page, with no copy, and stay", async () => {
@@ -866,7 +877,8 @@ test("#2cfkvgw7: one device leaves, the other goes on typing on the same line an
   await typeInto(a.window, " more");
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB fromA again more");
   // A leaves: B's version was a text of the room, so it is the merge base, not a clash.
-  await openPage(a.window, "Trail 1");
+  await createPages(a.window, 1, "Elsewhere");
+  await openPage(a.window, "Elsewhere 0");
   await idleOnBoth([a, b]);
   for (const path of [file, other]) await expect.poll(() => readFileSync(path, "utf8"), { timeout: 60_000 }).toContain("Second line. fromB fromA again more");
   expect(readFileSync(other, "utf8")).toBe(readFileSync(file, "utf8"));
@@ -905,8 +917,7 @@ test("#rf6fcmj9: a page renamed while live stays one page with one id, with what
   await typeInto(b.window, " afterRename");
   await expect.poll(() => readFileSync(renamed, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB afterRename");
   // Both leave: the rename goes out as a move of the same file, with the typing.
-  await openPage(a.window, "Ren 1");
-  await openPage(b.window, "Ren 1");
+  await leaveApart(a, b, "Ren 1");
   await idleOnBoth([a, b]);
   for (const device of [a, b]) {
     await expect.poll(() => readdirSync(device.vault).filter((name) => name.startsWith("Ren")).sort(), { timeout: 60_000 }).toEqual(["Ren 1.md", "Renamed.md"]);
@@ -959,8 +970,7 @@ test("#kzkvfbg7: a page renamed while live follows on the other device at once; 
   await typeInto(a.window, " laterA");
   for (const device of [a, b]) await expect(device.window.getByTestId("editor").locator(".ProseMirror")).toContainText("fromB laterB laterA", { timeout: 30_000 });
   await expectNoPrompt();
-  await openPage(a.window, "Follow 1");
-  await openPage(b.window, "Follow 1");
+  await leaveApart(a, b, "Follow 1");
   await idleOnBoth([a, b]);
   for (const [device, renamed] of [[a, renamedA], [b, renamedB]] as const) {
     await expect.poll(() => readdirSync(device.vault).filter((name) => name.startsWith("Follow") || name.startsWith("Renamed")).sort(), { timeout: 60_000 }).toEqual(["Follow 1.md", "Renamed.md"]);
