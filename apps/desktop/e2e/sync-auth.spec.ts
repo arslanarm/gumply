@@ -7,11 +7,11 @@
  * back through `safeStorage`; the renderer never sees it.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,13 +40,13 @@ let app: ElectronApplication | null = null;
 let issuer: TestIssuer | null = null;
 
 test.beforeEach(() => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-sync-auth-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-sync-auth-'));
   vault = join(scratch, 'vault');
   userData = join(scratch, 'user-data');
   mkdirSync(userData, { recursive: true });
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   await issuer?.close().catch(() => undefined);
   issuer = null;
   if (app) {
@@ -55,7 +55,7 @@ test.afterEach(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     app = null;
   }
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(): Record<string, string> {

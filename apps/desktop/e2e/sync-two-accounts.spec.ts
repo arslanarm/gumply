@@ -7,13 +7,13 @@
  * sync/sharing; the editor typing path has its own e2e.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { startTestSyncServer, type TestSyncServer } from '../../../packages/sync-test-server/src/index.js';
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,7 +38,7 @@ let syncApiUrl = '';
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-sync-two-accounts-e2e-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-sync-two-accounts-e2e-'));
   issuer = await startTestIssuer();
   const jwks = createRemoteJWKSet(new URL(issuer.jwksUri));
   server = await startTestSyncServer({
@@ -61,13 +61,13 @@ test.beforeEach(async () => {
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name: string): Record<string, string> {

@@ -1,10 +1,10 @@
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 /**
  * C5: two real desktop instances link a new device by approval, against the real
  * sync API (PGlite) and the issuer double. Run only via `npm run desktop:test`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
@@ -30,20 +30,20 @@ let accountId = "";
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-link-e2e-"));
+  scratch = mkdtempSync(join(scratchRoot, "gumply-sync-link-e2e-"));
   issuer = await startTestIssuer();
   server = await startTestSyncServer();
   accountId = server.accountId;
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name: string): Record<string, string> {
