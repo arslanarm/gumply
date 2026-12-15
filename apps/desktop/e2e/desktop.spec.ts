@@ -3,12 +3,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { removeScratch, stopProcess } from './support/teardown';
 import { expectPageTitle } from '../../../e2e/support/ui';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 
 /**
  * D26 smoke: the packaged-style app (dist/main.mjs + dist/web) with a temp
@@ -31,17 +31,21 @@ let vault: string;
 let userData: string;
 
 test.beforeEach(() => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-desktop-'));
+  // #vv29m9eh: on tmpfs when the machine has it (`scratchRoot`, as #v8vg5fbc does for unit tests).
+  // A new vault's first page list waits for the demo seed's fsyncs; on the shared disk they queued
+  // behind other processes' writes and the list took 5-15 s. The app and its fsyncs run unchanged.
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-desktop-'));
   vault = join(scratch, 'vault');
   userData = join(scratch, 'user-data');
 });
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   // A test that failed or timed out never leaves its app running (#qq2snvfh):
   // stop exactly the Electron processes this file started, wait for exit, then
   // remove the scratch tree (retries cover a slow shutdown under load).
   for (const child of launched.values()) await stopProcess(child);
   launched.clear();
-  removeScratch(scratch);
+  // #vv29m9eh: with KEEP_USERDATA_ON_FAILURE=1 a failed test keeps its tree (the app's log in user-data/logs).
+  removeScratch(scratch, testInfo);
 });
 
 /** Every app `launch` started, with its own child process (taken while it runs). */

@@ -2738,17 +2738,21 @@ export class VaultStore {
    * so it can be in the interface language that request asks for. `arm`
    * at start; every list waits for a seeding in progress.
    */
-  armDemo(log: (message: string) => void = console.log): void {
+  armDemo(log: (message: string) => void = console.log, event?: (code: string) => void): void {
     this.demoArmed = log;
+    this.demoEvent = event ?? null;
   }
 
   async seedDemoOnFirstList(language: string): Promise<void> {
     const log = this.demoArmed;
     if (log) {
       this.demoArmed = null;
+      const startedAt = Date.now();
       this.demoSeeding = this.seedDemoIfFirstRun(language).then(
         (welcomeId) => {
           if (welcomeId) log(`[gumply] demo vault seeded in "${language}" (open ${welcomeId})`);
+          // #vv29m9eh: the first list waits for this; its time says when the disk held it up.
+          if (welcomeId) this.demoEvent?.(`demo-seed ${Date.now() - startedAt} ms`);
         },
         // A failed seed must not break the list; the next start retries on an empty vault.
         (error: unknown) => console.error("[gumply] demo seeding failed:", error),
@@ -2758,6 +2762,7 @@ export class VaultStore {
   }
 
   private demoArmed: ((message: string) => void) | null = null;
+  private demoEvent: ((code: string) => void) | null = null;
   private demoSeeding: Promise<void> | null = null;
 
   /** One-shot signal for the first browser: which page to open. */

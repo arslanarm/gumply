@@ -112,7 +112,7 @@ export async function startGumplyServer(options: StartOptions): Promise<RunningS
     event(`store-read ${store.list().length} ${Date.now() - readAt} ms`);
 
     // #93yv3ban: seeded on the first GET /pages, in the language it asks for.
-    if (options.seedDemo ?? true) store.armDemo(log);
+    if (options.seedDemo ?? true) store.armDemo(log, event);
 
     phase = "watch";
     if (options.watch ?? true) store.startWatching();

@@ -759,6 +759,8 @@ export function App() {
     };
   }, []);
 
+  // #wbfync46: a failed page list is logged once until a list arrives (the poll retries every 2 s).
+  const listFailureLogged = useRef(false);
   const loadPages = useCallback(async (): Promise<PageMeta[] | null> => {
     try {
       const list = await api.listPages();
@@ -766,8 +768,13 @@ export function App() {
       setOtherConflicts(getConflictFileCount());
       setListStatus("ready");
       setListError(null);
+      listFailureLogged.current = false;
       return list;
     } catch (error) {
+      if (!listFailureLogged.current) {
+        listFailureLogged.current = true;
+        console.warn(`[gumply] page_list_failed: ${error instanceof ApiRequestError ? error.status : error instanceof Error ? error.name : "unknown"}`);
+      }
       setListStatus("error");
       setListError(errorMessage(error));
       return null;
@@ -3461,6 +3468,12 @@ export function App() {
                   <p className="empty-hint">
                     {t("errors.runDevBefore")}<code>npm run dev</code>{t("errors.runDevAfter")}
                   </p>
+                </div>
+              ) : selectedId === null && listStatus === "loading" ? (
+                // #wbfync46: until the first list arrives the vault isn't known to be empty (a demo
+                // being seeded, a slow start): say it's loading, never "No pages yet".
+                <div className="empty-state" role="status" data-testid="pages-loading">
+                  <h2>{t("sidebar.loading")}</h2>
                 </div>
               ) : selectedId === null ? (
                 <div className="empty-state" data-testid="empty-state">

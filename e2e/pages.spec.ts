@@ -39,6 +39,47 @@ test.describe('pages and sidebar', () => {
     await expectPageTitle(page, 'Welcome');
   });
 
+  test('while the first page list is loading, the main area says so, not "No pages yet" (#wbfync46)', async ({ page }) => {
+    // Hold the first list back, as a demo being seeded or a slow start does.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === '/api/pages',
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+
+    // An explicit waitUntil skips the fixture's wait for the page tree: here it must not appear yet.
+    await page.goto('/', { waitUntil: 'load' });
+    await expect(page.getByTestId('pages-loading')).toBeVisible();
+    await expect(page.getByTestId('pages-loading')).toHaveText('Loading pages…');
+    await expect(page.getByTestId('empty-state')).toHaveCount(0);
+    await expect(page.getByTestId('empty-new-page')).toHaveCount(0);
+
+    // The list arrives, empty: now the vault is known to be empty.
+    release();
+    await expect(page.getByTestId('empty-state')).toContainText('No pages yet.');
+    await expect(page.getByTestId('pages-loading')).toHaveCount(0);
+  });
+
+  test('a first page list that fails says so and logs a code, never "No pages yet" (#wbfync46)', async ({ page }) => {
+    const warnings: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'warning') warnings.push(message.text());
+    });
+    await page.route(
+      (url) => url.pathname === '/api/pages',
+      (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) }),
+    );
+
+    await page.goto('/');
+    await expect(page.getByTestId('server-error')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('empty-state')).toHaveCount(0);
+    await expect.poll(() => warnings.filter((text) => text.startsWith('[gumply] page_list_failed: 500'))).not.toHaveLength(0);
+  });
+
   test('creates a page from the sidebar and opens it', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('empty-state')).toBeVisible();
