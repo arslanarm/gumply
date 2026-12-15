@@ -68,6 +68,8 @@ export class BrowserLive {
   private closed = false;
   /** #2cfkvgw7: the rooms pages were left in here, as their editors reported them, for the round. */
   readonly liveRooms: VaultLive["liveRooms"];
+  /** #kzkvfbg7: the round's `liveMove`. */
+  readonly liveMove: VaultLive["liveMove"];
 
   constructor(private readonly deps: BrowserLiveDeps) {
     const live = startVaultLive({
@@ -83,7 +85,11 @@ export class BrowserLive {
       round: {
         run: () => deps.runRound(),
         appliedSeq: async () => (await loadIndex(`${deps.bindingDir}/index.json`).catch(() => null))?.head?.seq ?? 0,
-        hold: (path) => { this.held.add(path); },
+        hold: (path) => {
+          this.held.add(path);
+          // #kzkvfbg7: a page whose file moved is held by its new name in the other tabs too.
+          if (!this.pageLocks.has(path)) void this.lockPage(path);
+        },
         // The page is the rounds' again (its last save landed, or the end commit is about to take
         // it). The page stays this tab's until its session has left the room too.
         release: (path) => {
@@ -103,6 +109,7 @@ export class BrowserLive {
     });
     this.bridge = live.bridge;
     this.liveRooms = live.liveRooms;
+    this.liveMove = (move, apply) => live.liveMove(move, apply);
   }
 
   /**

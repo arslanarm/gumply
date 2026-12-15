@@ -1112,10 +1112,16 @@ export function App() {
    * show them now. Only the version the session has accounted for: taking a later one would let the
    * next save pass over a write nobody has looked at yet.
    */
+  /** Set below: one disk poll now. */
+  const refreshNow = useRef<() => Promise<void>>(async () => undefined);
   const handleOutsideAdopted = useCallback(
     async (id: PageId, version: string) => {
       const fresh = await api.getPage(id).catch(() => null);
       const held = pageRef.current;
+      // #kzkvfbg7: the page moved (renamed on another device while live) and its editor took the
+      // new properties: follow it now, as the poll would on its next turn (a window in the
+      // background may poll seldom). The poll's own checks decide whether it moved.
+      if (fresh && fresh.id !== id) void refreshNow.current();
       if (!fresh || fresh.id !== id || fresh.updated !== version) return;
       if (held?.id === id && held.updated < version) applySavedPage(id, fresh);
     },
@@ -1295,6 +1301,7 @@ export function App() {
     }
   }, [applySavedPage, navigate, reloadUnreachable, requestPageReload]);
 
+  refreshNow.current = refreshFromDisk;
   useEffect(() => {
     const timer = window.setInterval(() => void refreshFromDisk(), 2000);
     return () => window.clearInterval(timer);

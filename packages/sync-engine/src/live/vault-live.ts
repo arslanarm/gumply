@@ -83,6 +83,13 @@ export interface VaultLiveDeps {
 
 export interface VaultLive {
   bridge: LiveBridge;
+  /**
+   * #kzkvfbg7: the round's `liveMove`. The live session takes the file's new name (its hold, its
+   * outside watcher), then the file moves (`apply`), and the page's editor takes the new properties
+   * as from an outside write that changed only them. Throws, with the session back at `from`, when
+   * no session has the page or the move fails.
+   */
+  liveMove(move: { from: string; to: string }, apply: () => Promise<{ before: Uint8Array; after: Uint8Array } | null>): Promise<void>;
   /** An outside write to a vault-relative path (the store's file activity). */
   fileChanged(path: string): void;
   /** #2cfkvgw7: the room each page was left in here, as its editor reported it, for the round. */
@@ -206,13 +213,15 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
     onReleased: () => deps.round.run(),
     onPageOpen: (path) => { outside.open(path); deps.round.hold(path); },
     onPageClose: (path) => { outside.close(path); deps.round.release(path); },
+    // The new name is held before the old one is let go: no round may touch the file in between.
+    onPageMoved: (from, to) => { outside.moved(from, to); deps.round.hold(to); deps.round.release(from); },
     onLeft: (info) => left.save(info),
     onLeftRoom: (path, room) => leftRooms.set(path, room),
     fileTextHash: async (path) => {
       const file = await store.readWithOwnHash(path);
       return file ? pageTextHash(file.bytes) : null;
     },
-    mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
+    mapBeforeReset: async ({ path, key, fileId, sessionId, serverState, history, rejoin }) => {
       ownChanges.delete(path);
       if (rejoin) return undefined;
       const since = await left.compare({ path, fileId, sessionId });
@@ -229,7 +238,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       const synced = since ? null : await manifestBaseFor(bindingDir, row);
       const result = await deps.page.map({
         mode: "join",
-        pageId: path,
+        pageId: key,
         serverState: bytesToBase64(serverState),
         ...(history ? { history: history.map((update) => bytesToBase64(update)) } : {}),
         ...(since ? { base: utf8Decode(since.base) } : {}),
@@ -242,7 +251,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       ownChanges.add(path);
       return "unmapped" as const;
     },
-    onOutsideWrite: async ({ path, fileId, bytes }) => {
+    onOutsideWrite: async ({ path, key, fileId, bytes }) => {
       const row = await rowFor(path, fileId);
       const baseBytes = outside.base(path) ?? await manifestBaseFor(bindingDir, row);
       const base = baseBytes && utf8Decode(baseBytes);
@@ -251,7 +260,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       const version = await store.versionOfBytes(path, hash);
       const result = base === null || !deps.page.available()
         ? { mapped: false }
-        : await deps.page.map({ mode: "outside", pageId: path, base, text, version, frontmatter: frontmatterPrefix(base) }).catch(() => ({ mapped: false }));
+        : await deps.page.map({ mode: "outside", pageId: key, base, text, version, frontmatter: frontmatterPrefix(base) }).catch(() => ({ mapped: false }));
       // Mapped: the text change is in the session, or only the properties changed and the file has
       // them already. Anything else goes to History and a conflict copy.
       deps.log(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
@@ -282,18 +291,18 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       const copiedVersion = copied.hash === undefined ? null : await store.versionOfBytes(path, copied.hash);
       deps.log(`live_outside_copied:${fileId}:version=${copiedVersion !== null}`);
       if (copiedVersion !== null && deps.page.available()) {
-        await deps.page.map({ mode: "copied", pageId: path, version: copiedVersion, ...(copied.text !== undefined ? { text: copied.text } : {}) }).catch(() => undefined);
+        await deps.page.map({ mode: "copied", pageId: key, version: copiedVersion, ...(copied.text !== undefined ? { text: copied.text } : {}) }).catch(() => undefined);
       }
       return copyPath;
     },
-    keepState: ({ path, fileId, state }) =>
+    keepState: ({ path, key, fileId, state }) =>
       keepEarlierText({
         path,
         fileId,
         deviceName: identity.deviceName,
         // No editor (a closed page or window) answers nothing: the entries are kept for the next join.
         textOf: async (bytes) => {
-          const answer = await deps.page.map({ mode: "kept", pageId: path, state: bytesToBase64(bytes) }).catch(() => undefined);
+          const answer = await deps.page.map({ mode: "kept", pageId: key, state: bytesToBase64(bytes) }).catch(() => undefined);
           return typeof answer?.text === "string" ? answer.text : null;
         },
         readFile: async () => (await store.readWithOwnHash(path))?.bytes ?? null,
@@ -319,6 +328,26 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
   });
   return {
     bridge,
+    async liveMove({ from, to }, apply) {
+      const keys = bridge!.moved(from, to);
+      if (keys.length === 0) throw Object.assign(new Error("no_session"), { code: "no_session" });
+      let moved: { before: Uint8Array; after: Uint8Array } | null;
+      try {
+        moved = await apply();
+      } catch (error) {
+        bridge!.moved(to, from);
+        throw error;
+      }
+      if (!moved) return;
+      // Only the properties differ: the editor takes them, and saves on from the file's version.
+      const base = utf8Decode(moved.before);
+      const version = await store.versionOfBytes(to, store.contentHash(moved.after));
+      for (const key of keys) {
+        const result = await deps.page.map({ mode: "outside", pageId: key, base, text: utf8Decode(moved.after), version, frontmatter: frontmatterPrefix(base) })
+          .catch(() => ({ mapped: false }));
+        deps.log(`live_move_props:mapped=${result?.mapped === true}:version=${version !== null}`);
+      }
+    },
     fileChanged: (path) => outside.changed(path),
     liveRooms: { get: (path) => leftRooms.get(path), take: (path) => leftRooms.take(path) },
   };

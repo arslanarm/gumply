@@ -80,7 +80,7 @@ import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBl
 import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
 import { ReloadFreeze, setReloadFrozen } from "../editor/reload-freeze.js";
-import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
+import { carryLivePage, rememberedLivePageState } from "../editor/live/live-presence-core.js";
 import { liveSaveState } from "../lib/live-save-state.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
@@ -387,6 +387,12 @@ export function Editor({
   // to the current one.
   const pageIdRef = useRef(page.id);
   pageIdRef.current = page.id;
+  // #kzkvfbg7: a live page keeps its session through a rename; its live state follows the new id.
+  const liveIdRef = useRef(page.id);
+  useEffect(() => {
+    carryLivePage(liveIdRef.current, page.id);
+    liveIdRef.current = page.id;
+  }, [page.id]);
   const forceRef = useRef(false);
 
   // A rename/reload from App updates the version this editor must send, but
@@ -989,6 +995,7 @@ export function Editor({
         path: `${page.id}.md`,
         kind: page.kind ?? "page",
         enabled: !readOnly,
+        currentPageId: () => pageIdRef.current,
         onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
         onReadOnly: () => { readMemberRef.current = page.id; },
         onOutsideAccounted: (version, fileText) => {

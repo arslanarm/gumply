@@ -179,6 +179,11 @@ export interface LiveExtensionOptions {
    */
   onWaiting?: (waiting: boolean) => void;
   /**
+   * #kzkvfbg7: the page's id now. A renamed page keeps its editor and its session; its live state
+   * is told under the id it has now (`pageId` is the one it opened with).
+   */
+  currentPageId?: () => string;
+  /**
    * #5vjgzpbb: the page belongs to a read member. Its editor shows the room but never saves the
    * file: a save would stamp the reader's `updated:`, and every later edit by the owner would then
    * meet a "changed" file and become a conflict copy.
@@ -405,18 +410,19 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // A caret that doesn't fit the merged page stays where binding put it.
         }
       };
+      const pageIdNow = () => options.currentPageId?.() ?? options.pageId;
       const emitPageState = () => {
         const snapshot = { active, offline, readOnly, outside };
-        rememberLivePageState(options.pageId, snapshot);
+        rememberLivePageState(pageIdNow(), snapshot);
         window.dispatchEvent(new CustomEvent("gumply:live-page-state", {
-          detail: { pageId: options.pageId, ...snapshot },
+          detail: { pageId: pageIdNow(), ...snapshot },
         }));
       };
       const emitPresence = () => {
         const list = [...peers.values()];
-        rememberPeers(options.pageId, list);
+        rememberPeers(pageIdNow(), list);
         window.dispatchEvent(new CustomEvent("gumply:live-peers", {
-          detail: { pageId: options.pageId, peers: list },
+          detail: { pageId: pageIdNow(), peers: list },
         }));
       };
       const state = () => options.onState?.({ sessionId, joined });
@@ -651,7 +657,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           // #k45ep9f4: the rejoin after a lost connection was refused: a normal page that says so.
           if (event.reason === "refused") {
-            window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+            window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
           }
         }
       };
@@ -693,7 +699,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (opened || opening) void bridge.close(options.path, leftReport());
         opened = false;
         emitPresence();
-        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
       };
       // Any wait for the room ends here: a lost join, a slow round, no answer at all. #n44wbb6y: the
       // code says which stage it stopped at (the open still pending, or joined with no room state).
@@ -757,7 +763,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             if (!readOnly && wasEditable) editor.setEditable(true);
             // No connection: the page is a normal one until it is opened again, and says so.
             if (result.error === "offline" && !disposed && !sessionEnded) {
-              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
             }
             return;
           }

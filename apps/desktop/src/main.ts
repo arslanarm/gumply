@@ -1200,6 +1200,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     live.fileChanged(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
   liveBridge = live.bridge;
   host.setLiveRooms(binding.vaultId, live.liveRooms);
+  host.setLiveMove(binding.vaultId, (move, apply) => live.liveMove(move, apply));
   liveFolderGuard.opened(binding.vaultId);
 }
 

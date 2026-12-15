@@ -55,6 +55,10 @@ export function createPlatformVaultStore(root: string): EngineVaultStore {
     async syncMove(from, to) {
       await move(from, to);
     },
+    async syncRewrite(path, _kind, next) {
+      const bytes = next(new Uint8Array(await fs.readFile(absolute(path))));
+      if (bytes) await write(path, bytes);
+    },
     async syncTrash(request) {
       await move(request.from, request.to);
     },

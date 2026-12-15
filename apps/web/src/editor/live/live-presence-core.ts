@@ -59,3 +59,22 @@ export function rememberLivePageState(pageId: string, state: LivePageState): voi
 export function rememberedLivePageState(pageId: string): LivePageState {
   return PAGE_STATE.get(pageId) ?? { active: false, offline: false, readOnly: false };
 }
+
+/**
+ * #kzkvfbg7: an open live page took a new id (renamed, here or on another device) and its editor
+ * goes on: its live state and its peers are the new id's now, and are told under it.
+ */
+export function carryLivePage(from: string, to: string): void {
+  const state = PAGE_STATE.get(from);
+  const peers = LAST.get(from);
+  PAGE_STATE.delete(from);
+  LAST.delete(from);
+  if (state) {
+    PAGE_STATE.set(to, state);
+    window.dispatchEvent(new CustomEvent("gumply:live-page-state", { detail: { pageId: to, ...state } }));
+  }
+  if (peers) {
+    LAST.set(to, peers);
+    window.dispatchEvent(new CustomEvent("gumply:live-peers", { detail: { pageId: to, peers } }));
+  }
+}

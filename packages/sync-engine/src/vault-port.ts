@@ -16,6 +16,11 @@ export interface EngineVaultStore {
   syncWrite(input: WriteRequest): Promise<void>;
   syncWriteFromFile(input: WriteFromFileRequest): Promise<void>;
   syncMove(from: string, to: string, event: "rename" | "move"): Promise<void>;
+  /**
+   * #kzkvfbg7: in the store's queue, read the file and write what `next` gives for its bytes (null:
+   * leave it). Nothing else of the store's writes the file in between.
+   */
+  syncRewrite(path: string, kind: FileKind, next: (bytes: Uint8Array) => Uint8Array | null): Promise<void>;
   syncTrash(input: TrashRequest): Promise<void>;
   syncTrashWrite(input: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void>;
   syncRemoveTrash(path: string): Promise<void>;

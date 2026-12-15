@@ -10,7 +10,7 @@ import { frontmatterKey, isTagsKey, matchKeyLine, yamlKey } from "./frontmatter-
 import { splitTrailingComment } from "./note-template.js";
 import { isWholeWikilink } from "./wikilink-syntax.js";
 
-export { frontmatterKey, isAliasesKey, isTagsKey } from "./frontmatter-keys.js";
+export { frontmatterKey, isAliasesKey, isTagsKey, matchKeyLine } from "./frontmatter-keys.js";
 
 export interface Frontmatter {
   title?: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deviceColor, learnAwarenessPeers, liveWithText } from "../src/editor/live/live-presence-core.js";
+import { carryLivePage, deviceColor, learnAwarenessPeers, liveWithText, rememberedLivePageState, rememberedPeers, rememberLivePageState, rememberPeers } from "../src/editor/live/live-presence-core.js";
 import { setLanguage, t } from "../src/i18n/index.js";
 
 describe("L-U1 presence text and colours", () => {
@@ -37,5 +37,31 @@ describe("L-U1 awareness peer learning", () => {
     expect(colors.get(2)).toBe(deviceColor("Laptop B"));
     expect(names.get(3)).toBe("Laptop C");
     expect(colors.get(3)).toBe(deviceColor("Laptop C"));
+  });
+});
+
+describe("#kzkvfbg7: a live page that takes a new id", () => {
+  it("keeps its live state and peers under the new id, and says so to what shows them", () => {
+    const shared = globalThis as unknown as { window?: EventTarget };
+    const had = shared.window;
+    const target = new EventTarget();
+    shared.window = target;
+    try {
+      const told: Array<{ type: string; pageId: unknown }> = [];
+      for (const type of ["gumply:live-page-state", "gumply:live-peers"]) {
+        target.addEventListener(type, (event) => told.push({ type, pageId: (event as CustomEvent<{ pageId?: unknown }>).detail.pageId }));
+      }
+      rememberLivePageState("Old", { active: true, offline: false, readOnly: false });
+      rememberPeers("Old", [{ id: "a", name: "Laptop" }]);
+      carryLivePage("Old", "New");
+      expect(rememberedLivePageState("New").active).toBe(true);
+      expect(rememberedPeers("New")).toEqual([{ id: "a", name: "Laptop" }]);
+      // The old id isn't live any more: a page made later under it is another page.
+      expect(rememberedLivePageState("Old").active).toBe(false);
+      expect(rememberedPeers("Old")).toEqual([]);
+      expect(told).toEqual([{ type: "gumply:live-page-state", pageId: "New" }, { type: "gumply:live-peers", pageId: "New" }]);
+    } finally {
+      shared.window = had;
+    }
   });
 });

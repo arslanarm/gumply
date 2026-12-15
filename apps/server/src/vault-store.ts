@@ -8506,6 +8506,16 @@ export class VaultStore {
     return this.enqueue(() => this.syncMoveNow(from, to, event));
   }
 
+  /** #kzkvfbg7: read and rewrite a file in the queue, so no save of the page lands in between. */
+  syncRewrite(path: string, kind: string, next: (bytes: Uint8Array) => Uint8Array | null): Promise<void> {
+    return this.enqueue(async () => {
+      const filePath = resolve(this.root, path);
+      if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      const bytes = next(new Uint8Array(await readFile(filePath)));
+      if (bytes) await this.syncWriteNow({ path, bytes, kind, history: "none", client: "sync" });
+    });
+  }
+
   syncTrash(input: { from: string; to: string; fileId: string; client: string }): Promise<void> {
     return this.enqueue(() => this.syncTrashNow(input));
   }
