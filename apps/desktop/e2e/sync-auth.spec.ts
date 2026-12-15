@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
-import { removeScratch } from './support/teardown';
+import { closeApp, removeScratch, teardownStep } from './support/teardown';
 import { scratchRoot } from '../../../test-support/scratch-dir';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
@@ -47,15 +47,19 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  await issuer?.close().catch(() => undefined);
-  issuer = null;
-  if (app) {
-    const child = app.process();
-    await app.close().catch(() => undefined);
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  // #dnxgv4cb: every step is bounded and logged, and the tree goes even when a close hangs.
+  try {
+    await teardownStep('issuer', () => issuer?.close());
+    if (app) {
+      const child = app.process();
+      await closeApp(app, 'app');
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  } finally {
+    issuer = null;
     app = null;
+    removeScratch(scratch, testInfo);
   }
-  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(): Record<string, string> {

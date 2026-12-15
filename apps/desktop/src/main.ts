@@ -33,7 +33,7 @@ import {
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
 import { windowArguments } from "./e2e-seams.js";
-import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames, type FlushCaller, type WindowFlush } from "./flush-report.js";
+import { describeFlushes, EXIT_FLUSH_SCRIPT, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames, type FlushCaller, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
 import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, mayReadClipboard, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
@@ -623,9 +623,7 @@ async function flushWindow(win: BrowserWindow): Promise<WindowFlush> {
   if (win.webContents.isCrashed()) return { name, result: true };
   try {
     const result: unknown = await Promise.race([
-      win.webContents.executeJavaScript(
-        "window.__gumplyFlush ? window.__gumplyFlush() : (document.activeElement instanceof HTMLElement && document.activeElement.blur(), new Promise((r) => setTimeout(() => r(true), 800)))",
-      ),
+      win.webContents.executeJavaScript(EXIT_FLUSH_SCRIPT),
       new Promise((resolve) => setTimeout(() => resolve(NO_ANSWER), FLUSH_WAIT_MS)),
     ]);
     return { name, result };

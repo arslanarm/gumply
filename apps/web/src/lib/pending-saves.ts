@@ -130,10 +130,25 @@ export interface FlushReport {
   unsaved: Array<{ kind: string; dirty: boolean; failed: boolean; conflict: boolean }>;
 }
 
-/** Flush everything and wait (at most `timeout`); report what isn't saved. */
-export async function flushAllSavesReport(timeout = 3000): Promise<FlushReport> {
-  const started = performance.now();
-  const all = Promise.all([...savers].map((saver) => saver.flush().catch(() => undefined)));
+/** #dnxgv4cb: the pause before a saver that became dirty again is flushed again. */
+const REFLUSH_PAUSE_MS = 50;
+
+/**
+ * Flush `list` and wait at most `timeout`. `finished`: every flush ended; `settled`: the savers that
+ * held no unsaved work when their own flush ended.
+ */
+async function flushRound(list: readonly PendingSaver[], timeout: number): Promise<{ finished: boolean; settled: Set<PendingSaver> }> {
+  const settled = new Set<PendingSaver>();
+  const all = Promise.all(
+    list.map((saver) =>
+      saver
+        .flush()
+        .catch(() => undefined)
+        .then(() => {
+          if (!saver.isDirty() && !saver.hasFailed()) settled.add(saver);
+        }),
+    ),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finished = await Promise.race([
     all.then(() => true),
@@ -142,6 +157,34 @@ export async function flushAllSavesReport(timeout = 3000): Promise<FlushReport> 
     }),
   ]);
   clearTimeout(timer);
+  return { finished, settled };
+}
+
+/**
+ * Flush everything and wait (at most `timeout`); report what isn't saved.
+ *
+ * `settle` (#dnxgv4cb), for a decision on leaving (quit, close, a vault switch): a page's flush can
+ * end while another saver's is still out, and a live update that lands meanwhile makes the page
+ * dirty again; it would be reported "still saving" and the app would ask (a dialog nobody answers in
+ * a test). With `settle`, such a saver (saved when its flush ended, unsaved now) is flushed again
+ * within the same deadline. One still unsaved when its own flush ended, or one that failed, is
+ * reported as before. Without it (the live room's idle and session-end flushes) nothing is flushed
+ * twice: a page that keeps getting the room's updates must not hold them up.
+ */
+export async function flushAllSavesReport(timeout = 3000, settle = false): Promise<FlushReport> {
+  const started = performance.now();
+  let { finished, settled } = await flushRound([...savers], timeout);
+  while (settle && finished) {
+    const again = unsavedSavers().filter((saver) => settled.has(saver) && !saver.hasFailed());
+    if (again.length === 0) break;
+    const left = started + timeout - performance.now();
+    if (left <= REFLUSH_PAUSE_MS) {
+      finished = false;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, REFLUSH_PAUSE_MS));
+    ({ finished, settled } = await flushRound(again, left - REFLUSH_PAUSE_MS));
+  }
   const unsaved = unsavedSavers().map((saver) => ({
     kind: saver.kind ?? "editor",
     dirty: saver.isDirty(),
@@ -168,8 +211,11 @@ export function flushAllOnExit(): boolean {
 
 declare global {
   interface Window {
-    /** For the desktop shell (no preload, D26): flush and report. */
-    __gumplyFlush?: () => Promise<FlushReport | boolean>;
+    /**
+     * For the desktop shell (no preload, D26): flush and report. `settle` (#dnxgv4cb): the app
+     * decides whether to ask before leaving on this report (see {@link flushAllSavesReport}).
+     */
+    __gumplyFlush?: (options?: { settle?: boolean }) => Promise<FlushReport | boolean>;
   }
 }
 
@@ -190,7 +236,7 @@ export function installUnloadGuards(): () => void {
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("pagehide", onPageHide);
-  window.__gumplyFlush = () => flushAllSavesReport(EXIT_FLUSH_TIMEOUT);
+  window.__gumplyFlush = (options) => flushAllSavesReport(EXIT_FLUSH_TIMEOUT, options?.settle === true);
   return () => {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("beforeunload", onBeforeUnload);

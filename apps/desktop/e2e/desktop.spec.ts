@@ -42,10 +42,14 @@ test.afterEach(async ({}, testInfo) => {
   // A test that failed or timed out never leaves its app running (#qq2snvfh):
   // stop exactly the Electron processes this file started, wait for exit, then
   // remove the scratch tree (retries cover a slow shutdown under load).
-  for (const child of launched.values()) await stopProcess(child);
-  launched.clear();
-  // #vv29m9eh: with KEEP_USERDATA_ON_FAILURE=1 a failed test keeps its tree (the app's log in user-data/logs).
-  removeScratch(scratch, testInfo);
+  // #dnxgv4cb: the tree goes even when a stop throws.
+  try {
+    for (const child of launched.values()) await stopProcess(child);
+  } finally {
+    launched.clear();
+    // #vv29m9eh: with KEEP_USERDATA_ON_FAILURE=1 a failed test keeps its tree (the app's log in user-data/logs).
+    removeScratch(scratch, testInfo);
+  }
 });
 
 /** Every app `launch` started, with its own child process (taken while it runs). */

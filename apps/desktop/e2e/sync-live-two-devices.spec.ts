@@ -1,4 +1,4 @@
-import { removeScratch, saveFailureState } from './support/teardown';
+import { closeApp, removeScratch, saveFailureState, teardownStep } from './support/teardown';
 import { scratchRoot } from '../../../test-support/scratch-dir';
 /**
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
@@ -43,15 +43,19 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async ({}, testInfo) => {
-  while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
-  while (proxies.length > 0) await proxies.pop()!.close().catch(() => undefined);
-  apiUrlFor.clear();
-  saveFailureState(scratch, testInfo);
-  await server?.close().catch(() => undefined);
-  server = null;
-  await issuer?.close().catch(() => undefined);
-  issuer = null;
-  removeScratch(scratch, testInfo);
+  // #dnxgv4cb: every step is bounded and logged, and the tree goes even when a close hangs.
+  try {
+    while (apps.length > 0) await closeApp(apps.pop()!, `app ${apps.length + 1}`);
+    while (proxies.length > 0) await teardownStep(`proxy ${proxies.length}`, () => proxies.pop()!.close());
+    apiUrlFor.clear();
+    saveFailureState(scratch, testInfo);
+    await teardownStep("server", () => server?.close());
+    await teardownStep("issuer", () => issuer?.close());
+  } finally {
+    server = null;
+    issuer = null;
+    removeScratch(scratch, testInfo);
+  }
 });
 
 function isolatedEnv(name: string): Record<string, string> {
