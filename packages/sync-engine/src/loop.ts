@@ -34,6 +34,7 @@ import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setDeferred, se
 import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName, gumplyConflictCopyOf } from "./conflict-copy.js";
+import { consumeConflictOrigins, keptCopyOrigin, loadConflictOrigins, type CopyOrigin } from "./copy-origin.js";
 import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
 import { answerHeld, holdBack, ownHeldFiles, type HeldAction, type HeldFile, type HoldCandidate } from "./held-back.js";
 import { clearOutbox } from "./outbox.js";
@@ -334,7 +335,7 @@ export async function readScannedBytes(
   return bytes;
 }
 
-/** The original page file id for each path here or on the server, for conflict-copy identity. */
+/** The original page file id for each path here or on the server, for legacy conflict-copy identity. */
 function pageIds(rows: readonly IndexRow[], manifest: Manifest): Map<string, string> {
   const ids = new Map<string, string>();
   for (const row of rows) {
@@ -347,10 +348,7 @@ function pageIds(rows: readonly IndexRow[], manifest: Manifest): Map<string, str
   return ids;
 }
 
-/**
- * #5k57pn6q: a conflict copy is identified by the page's file id and the page version (its hash) it
- * holds, never by comparing text. The copy name's UTC stamp orders copies of the same version.
- */
+/** Legacy: resolve the copy's page id from its conflict-copy name through the current paths. */
 function copyPageId(copyPath: string, ids: ReadonlyMap<string, string>): string | null {
   const page = copiedPage(copyPath);
   if (page === null) return null;
@@ -362,27 +360,44 @@ function copyOrder(copyPath: string): string {
   const parsed = gumplyConflictCopyOf(name);
   return `${parsed?.at ?? ""}|${copyPath}`;
 }
+function localOriginFor(copyOrigins: ReadonlyMap<string, CopyOrigin>, path: string): CopyOrigin | undefined {
+  return keptCopyOrigin(copyOrigins.get(path));
+}
+
 
 /**
- * #md2pi5xe, #5k57pn6q: two devices kept the same version of the same page in a conflict copy at
- * about the same time. The earlier copy (by its UTC name stamp) stays. When the local copy is
- * later, it goes to Trash and the server's earlier copy comes down. When the local copy is the
- * earlier one, it takes the later server copy's file id and path instead (#5k57pn6q): the round
- * renames that copy to the local name, so the copy the user already has stays and no new name
- * appears.
+ * #md2pi5xe, #5k57pn6q, #sedjmvjg: two devices kept the same version of the same page in a conflict
+ * copy at about the same time. Copies carrying recorded origins (`copy`: origin fileId + immutable
+ * version hash) are matched by those fields and their current hash, never by name or bytes, and
+ * ordered by the server's commit sequence (`seq`) rather than client clock stamps. Older copies
+ * without recorded origins keep the legacy name/hash/clock rule and log a code.
+ *
+ * The server-earlier copy stays. When the local copy is later, it goes to Trash and the server's
+ * earlier copy comes down. When the local copy is earlier (only possible when it is already on the
+ * server with a lower seq), it adopts the later server copy's file id and the round renames that
+ * copy to the local name, so the copy the user already has stays.
  */
 async function reconcileSentCopies(
   params: LoopParams,
   files: ScannedFile[],
   rows: readonly IndexRow[],
   manifest: Manifest,
-): Promise<{ files: ScannedFile[]; adopt: Array<{ localPath: string; entry: ManifestEntry }> }> {
-  const remoteCopies = [...manifest.files.values()].filter((entry) => copiedPage(entry.path) !== null);
-  if (remoteCopies.length === 0) return { files, adopt: [] };
+  copyOrigins: ReadonlyMap<string, CopyOrigin>,
+  legacy: (reason: string) => void,
+): Promise<{ files: ScannedFile[]; adopt: Array<{ localPath: string; entry: ManifestEntry }>; dropped: string[] }> {
+  const remoteCopies = [...manifest.files.values()].filter((entry) => copiedPage(entry.path) !== null || keptCopyOrigin(entry.copy) !== undefined);
+  if (remoteCopies.length === 0) return { files, adopt: [], dropped: [] };
   const paths = new Set(files.map((file) => file.path));
   const synced = new Set(rows.flatMap((row) => [row.localPath, row.path]));
   const rowById = new Map(rows.map((row) => [row.fileId, row]));
+  const rowByPath = new Map<string, IndexRow>();
+  for (const row of rows) {
+    rowByPath.set(row.localPath, row);
+    rowByPath.set(row.path, row);
+  }
   const ids = pageIds(rows, manifest);
+  const localOrigin = (path: string): CopyOrigin | undefined =>
+    keptCopyOrigin(copyOrigins.get(path)) ?? keptCopyOrigin(rowByPath.get(path)?.copy);
   /** A server copy that stays: not deleted here, so it comes down or is here already. */
   const stays = (entry: ManifestEntry): boolean => {
     const row = rowById.get(entry.fileId);
@@ -390,13 +405,26 @@ async function reconcileSentCopies(
   };
   const kept: ScannedFile[] = [];
   const adopt: Array<{ localPath: string; entry: ManifestEntry }> = [];
+  const dropped: string[] = [];
   for (const file of files) {
-    const page = synced.has(file.path) ? null : copiedPage(file.path);
-    const origin = page === null ? null : copyPageId(file.path, ids);
-    const same = origin === null
-      ? []
-      : remoteCopies.filter((entry) =>
-          entry.path !== file.path && entry.hash === file.hash && stays(entry) && copyPageId(entry.path, ids) === origin);
+    const localCopy = synced.has(file.path) ? undefined : localOrigin(file.path);
+    const page = copiedPage(file.path);
+    if (synced.has(file.path) || (page === null && localCopy === undefined)) {
+      kept.push(file);
+      continue;
+    }
+    const same = remoteCopies.filter((entry) => {
+      if (entry.path === file.path || !stays(entry)) return false;
+      const remoteCopy = keptCopyOrigin(entry.copy);
+      if (localCopy && remoteCopy) {
+        return localCopy.of === remoteCopy.of && localCopy.base === remoteCopy.base &&
+          file.hash === localCopy.base && entry.hash === remoteCopy.base;
+      }
+      if (localCopy || remoteCopy) legacy("mixed");
+      else legacy("missing");
+      const origin = page === null ? null : copyPageId(file.path, ids);
+      return origin !== null && entry.hash === file.hash && copyPageId(entry.path, ids) === origin;
+    });
     if (same.length === 0) {
       kept.push(file);
       continue;
@@ -408,17 +436,31 @@ async function reconcileSentCopies(
       kept.push(file);
       continue;
     }
-    const order = copyOrder(file.path);
-    const earlier = same.filter((entry) => copyOrder(entry.path) < order).sort((a, b) => copyOrder(a.path).localeCompare(copyOrder(b.path)))[0];
-    if (earlier) {
+    const localHasMeta = localCopy !== undefined;
+    const remoteHasSeq = same.every((entry) => typeof keptCopyOrigin(entry.copy)?.seq === "number");
+    let earlier: ManifestEntry[];
+    let byOrder: (a: ManifestEntry, b: ManifestEntry) => number;
+    if (localHasMeta && remoteHasSeq) {
+      // Recorded server order; an unsent local copy (no seq) is after every server copy.
+      const localSeq = localCopy.seq ?? Number.POSITIVE_INFINITY;
+      byOrder = (a, b) => keptCopyOrigin(a.copy)!.seq! - keptCopyOrigin(b.copy)!.seq!;
+      earlier = same.filter((entry) => keptCopyOrigin(entry.copy)!.seq! < localSeq).sort(byOrder);
+    } else {
+      if (localHasMeta || same.some((entry) => keptCopyOrigin(entry.copy) !== undefined)) legacy("no_seq");
+      const order = copyOrder(file.path);
+      byOrder = (a, b) => copyOrder(a.path).localeCompare(copyOrder(b.path));
+      earlier = same.filter((entry) => copyOrder(entry.path) < order).sort(byOrder);
+    }
+    if (earlier.length > 0) {
       const to = `.trash/${bytesToHex(randomBytes(16))}/${file.path}`;
       await params.store.syncTrash({ from: file.path, to, fileId: newFileId(), client: params.author.deviceName, source: "sync" });
-      params.log?.(`conflict_copy_dropped:${logPlace(file.path)}:${logPlace(earlier.path)}:${logPlace(to)}`);
+      params.log?.(`conflict_copy_dropped:${logPlace(file.path)}:${logPlace(earlier[0]!.path)}:${logPlace(to)}`);
+      dropped.push(file.path);
       continue;
     }
-    // The local copy is the earlier one: give it the later server copy's file id and rename that
-    // copy to the local name (an upload-move below), rather than drop the name the user has.
-    const target = [...same].sort((a, b) => copyOrder(a.path).localeCompare(copyOrder(b.path)))[0]!;
+    // The local copy is earlier: give it the server copy's file id and rename that copy to the
+    // local name (an upload-move below), rather than drop the name the user has.
+    const target = [...same].sort(byOrder)[0]!;
     const row = rowById.get(target.fileId);
     if (row && (paths.has(row.localPath) || paths.has(row.path))) {
       kept.push(file);
@@ -428,7 +470,7 @@ async function reconcileSentCopies(
     params.log?.(`conflict_copy_kept:${logPlace(file.path)}:${logPlace(target.path)}`);
     kept.push(file);
   }
-  return { files: kept, adopt };
+  return { files: kept, adopt, dropped };
 }
 
 /** The page a conflict copy at `path` was made of (its folder and file name), or null for any other file. */
@@ -722,6 +764,7 @@ function manifestBase(index: LocalIndexData): Manifest {
       size: 0,
       blobId: row.blobId,
       epoch: row.epoch,
+      ...(row.copy ? { copy: row.copy } : {}),
     });
   }
   for (const { fileId, entry } of index.deferred ?? []) {
@@ -863,9 +906,19 @@ export class VaultSync {
     // #rf6fcmj9: the store's renames before the scan; one made while it runs is for the next round.
     const storeMoves = params.store.syncStoreMoves?.() ?? new Map<string, string>();
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
-    const { files: scanned, adopt } = await reconcileSentCopies(params, scan.files, index.rows, manifest);
+    const copyHandoff = await loadConflictOrigins(params.bindingDir);
+    if (copyHandoff.problem) params.log?.(`conflict_origins_unreadable:${copyHandoff.problem}`);
+    const copyOrigins = copyHandoff.entries;
+    const legacyLogged = new Set<string>();
+    const legacy = (reason: string) => {
+      if (legacyLogged.has(reason)) return;
+      legacyLogged.add(reason);
+      params.log?.(`conflict_copy_legacy:${reason}`);
+    };
+    const { files: scanned, adopt, dropped: droppedCopies } = await reconcileSentCopies(params, scan.files, index.rows, manifest, copyOrigins, legacy);
     for (const { localPath, entry } of adopt) {
       if (index.rows.some((row) => row.fileId === entry.fileId)) continue;
+      const copy = keptCopyOrigin(entry.copy) ?? localOriginFor(copyOrigins, localPath);
       index = upsertRow(index, {
         fileId: entry.fileId,
         path: entry.path,
@@ -874,6 +927,7 @@ export class VaultSync {
         base: entry.hash,
         blobId: entry.blobId,
         epoch: entry.epoch,
+        ...(copy ? { copy } : {}),
       });
     }
     if (adopts) {
@@ -990,13 +1044,25 @@ export class VaultSync {
     const port = createVaultStoreSyncPort(params.store);
     /** Every conflict copy here or on the server, by the page version it holds (#md2pi5xe). One deleted here doesn't count. */
     const pageIdMap = pageIds(index.rows, manifest);
-    const knownCopies: ReadonlyArray<{ path: string; hash: string; pageId: string | null }> = [
-      ...scanned,
+    const rowCopyByPath = new Map<string, CopyOrigin>();
+    for (const row of index.rows) {
+      const copy = keptCopyOrigin(row.copy);
+      if (!copy) continue;
+      rowCopyByPath.set(row.localPath, copy);
+      rowCopyByPath.set(row.path, copy);
+    }
+    const knownCopies: ReadonlyArray<{ path: string; hash: string; pageId: string | null; copy?: CopyOrigin }> = [
+      ...scanned.map((file) => ({
+        path: file.path,
+        hash: file.hash,
+        pageId: copyPageId(file.path, pageIdMap),
+        ...(keptCopyOrigin(copyOrigins.get(file.path) ?? rowCopyByPath.get(file.path)) ? { copy: keptCopyOrigin(copyOrigins.get(file.path) ?? rowCopyByPath.get(file.path))! } : {}),
+      })),
       ...[...manifest.files.values()].filter((entry) => {
         const row = rowById.get(entry.fileId);
         return !row || scannedByPath.has(row.localPath) || scannedByPath.has(row.path);
-      }),
-    ].filter((file) => copiedPage(file.path) !== null).map((file) => ({ path: file.path, hash: file.hash, pageId: copyPageId(file.path, pageIdMap) }));
+      }).map((entry) => ({ path: entry.path, hash: entry.hash, pageId: copyPageId(entry.path, pageIdMap), ...(keptCopyOrigin(entry.copy) ? { copy: keptCopyOrigin(entry.copy)! } : {}) })),
+    ].filter((file) => copiedPage(file.path) !== null || file.copy !== undefined);
     const freeCopyPath = async (path: string): Promise<string> => {
       const taken: string[] = [];
       let copyPath = conflictCopyName(path, params.author.deviceName, now(), taken);
@@ -1549,9 +1615,16 @@ export class VaultSync {
         // sent, and then removed, as this round's copy is the one for everyone (#v6nns3e8).
         const copyOf = local?.file.path ?? remote?.path;
         const sameCopy = remote && copyOf && (action.action === "merge" || action.action === "conflict-copy")
-          ? knownCopies.find((copy) =>
-              copy.hash === remote.hash && copy.pageId === id && copy.path !== copyOf &&
-              !heldBack.files.some((held) => held.copy && held.path === copy.path))?.path
+          ? knownCopies.find((copy) => {
+              if (copy.path === copyOf || heldBack.files.some((held) => held.copy && held.path === copy.path)) return false;
+              const origin = keptCopyOrigin(copy.copy);
+              if (origin) {
+                return copy.hash === origin.base && origin.of === id && origin.base === remote.hash;
+              }
+              if (copy.hash !== remote.hash || copy.pageId !== id) return false;
+              legacy("missing");
+              return true;
+            })?.path
           : undefined;
         // A large attachment is never merged (both versions are kept), so any
         // action that consumes the remote bytes streams them to the temp file.
@@ -1972,6 +2045,7 @@ export class VaultSync {
         // against the old base and uploads them under the same id.
         continue;
       }
+      const handoffCopy = item.file ? localOriginFor(copyOrigins, item.file.path) : undefined;
       index = upsertRow(index, {
         fileId: item.change.fileId,
         path: item.change.path,
@@ -1980,6 +2054,7 @@ export class VaultSync {
         base: item.change.hash,
         blobId: item.change.blobId,
         epoch: item.change.epoch,
+        ...(handoffCopy ? { copy: handoffCopy } : {}),
       });
       if (item.bytes) await baseCache.put(item.change.kind, item.bytes).catch(() => undefined);
     }
@@ -2040,6 +2115,14 @@ export class VaultSync {
     const asked = ownHeldFiles(state.heldBack ?? []).map(({ path, action, ask }) => ({ path, action, ask }));
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
+    if (!result.stopped && copyOrigins.size > 0) {
+      const dropped = new Set(droppedCopies);
+      const consumed = [...copyOrigins.keys()].filter((path) =>
+        dropped.has(path) || index.rows.some((row) => row.localPath === path || row.path === path));
+      if (consumed.length > 0) {
+        await consumeConflictOrigins(params.bindingDir, consumed).catch(() => params.log?.("conflict_origins_write_failed"));
+      }
+    }
     return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(readOnly ? { notSynced } : asked.length > 0 ? { heldBack: asked } : {}), ...(result.stopped ? { stopped: true } : {}) };
   }
 }

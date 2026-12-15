@@ -11,6 +11,7 @@ import {
   type SnapshotDocument,
 } from "./types.js";
 import { utf8Decode, utf8Encode } from "./encoding.js";
+import { keptCopyOrigin } from "./copy-origin.js";
 
 /** Apply one commit's changes to a manifest (returns a new manifest). */
 export function applyCommit(manifest: Manifest, commit: CommitPlaintext): Manifest {
@@ -102,6 +103,7 @@ function normaliseEntry(value: unknown): ManifestEntry {
     size: entry.size as number,
     blobId: entry.blobId,
     epoch: entry.epoch as number,
+    ...(keptCopyOrigin(entry.copy) ? { copy: keptCopyOrigin(entry.copy)! } : {}),
   };
 }
 
