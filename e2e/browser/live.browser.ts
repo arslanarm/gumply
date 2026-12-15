@@ -530,6 +530,53 @@ test.describe("#rhvuk939: live editing in the browser", () => {
     }
   });
 
+  test("#icrzufn7: a browser page opened while offline joins by itself once the connection is back", async ({ browser }) => {
+    const { server, issuer } = await start();
+    let desktop: Desktop | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    let context: import("@playwright/test").BrowserContext | null = null;
+    const peer = new DesktopPeer();
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      const a = await linkBrowser(browser, server, desktop, links);
+      context = a.context;
+      await a.page.evaluate((id) => {
+        const seen = window as unknown as { __liveActive?: boolean };
+        seen.__liveActive = false;
+        window.addEventListener("gumply:live-page-state", (event) => {
+          const detail = (event as CustomEvent<{ pageId?: string; active?: boolean }>).detail;
+          if (detail?.pageId === id && detail.active) seen.__liveActive = true;
+        });
+      }, a.pageId);
+      const isLive = () => a.page.evaluate(() => Boolean((window as unknown as { __liveActive?: boolean }).__liveActive));
+      // Leave the page, go offline, then open it again while the connection is down.
+      await a.page.evaluate(() => { location.hash = "#/"; });
+      await a.page.waitForTimeout(150);
+      await context.setOffline(true);
+      await a.page.waitForTimeout(500);
+      await a.page.evaluate((id) => { location.hash = `#/${encodeURIComponent(id)}`; }, a.pageId);
+      await expect(a.page.getByTestId("live-unavailable")).toBeVisible({ timeout: 15_000 });
+      expect(await isLive()).toBe(false);
+
+      // Back online: the page retries by itself and joins the room, with no reopen.
+      await context.setOffline(false);
+      await expect.poll(isLive, { timeout: 30_000 }).toBe(true);
+      await expect(a.page.getByTestId("live-unavailable")).toHaveCount(0);
+      await peer.join(desktop);
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain(PAGE_TEXT);
+      await typeAtEnd(a.page, " after-reconnect");
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("after-reconnect");
+    } finally {
+      await peer.close();
+      links?.stop();
+      await context?.close();
+      await desktop?.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+
   // In Firefox an outbox write takes hundreds of ms: with each key waiting for it before being sent,
   // the last deletion arrived ~2.8 s after the key was released.
   test("#ew4nn2je: holding Backspace in the browser reaches the desktop as fast as it is typed", async ({ browser }) => {

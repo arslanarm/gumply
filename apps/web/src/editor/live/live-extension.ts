@@ -796,6 +796,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         disarmRetry();
         let outcome: "live" | "retry" | "done" = "done";
         try {
+          // An edit-triggered retry fires inside TipTap's update event: let the Editor's own
+          // onUpdate queue its read first, so the flush below includes the key just typed.
+          await Promise.resolve();
           // The page is a normal one now: what was typed meanwhile goes to the file first, so the
           // room's first state (compared with the file) never replaces text the file hasn't got.
           const saved = await (options.flushSaves ?? (() => flushAllSaves()))().catch(() => false);
