@@ -2146,6 +2146,75 @@ describe("#4qkzg8zp: a read member", () => {
     }
   });
 
+  it("clears the known read role only when this page's role answer is another real role", async () => {
+    setupDom();
+    let role: unknown = "read";
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role, deviceName: "Laptop" } }),
+    };
+    const bridge: LiveBridge = {
+      open: () => new Promise(() => undefined),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const first = makeEditor("read me", [createLiveExtension({ pageId: "a", path: "a.md", kind: "page", bridge })]);
+    const onReadOnly = vi.fn();
+    let second: Editor | null = null;
+    try {
+      await settle();
+      expect(first.isEditable).toBe(false);
+      // A real role answer for this page (a reader promoted to editor) unlocks it and its saving.
+      role = "edit";
+      second = makeEditor("write me", [
+        createLiveExtension({ pageId: "b", path: "b.md", kind: "page", bridge, onReadOnly }),
+      ]);
+      await settle();
+      expect(second.isEditable).toBe(true);
+      expect(onReadOnly.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      first.destroy();
+      second?.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+  it("keeps a page read-only when its role answer has no role", async () => {
+    setupDom();
+    let role: unknown = "read";
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role, deviceName: "Laptop" } }),
+    };
+    const bridge: LiveBridge = {
+      open: () => new Promise(() => undefined),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const first = makeEditor("read me", [createLiveExtension({ pageId: "a", path: "a.md", kind: "page", bridge })]);
+    const onReadOnly = vi.fn();
+    let second: Editor | null = null;
+    try {
+      await settle();
+      expect(first.isEditable).toBe(false);
+      role = undefined;
+      second = makeEditor("read me too", [
+        createLiveExtension({ pageId: "b", path: "b.md", kind: "page", bridge, onReadOnly }),
+      ]);
+      await settle();
+      expect(second.isEditable).toBe(false);
+      expect(onReadOnly.mock.calls).toEqual([[true]]);
+    } finally {
+      first.destroy();
+      second?.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
   it("waits for an empty room to be seeded, then gives up after 15 s, still read-only on the synced file", async () => {
     vi.useFakeTimers();
     setupDom();

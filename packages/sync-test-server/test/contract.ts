@@ -1714,6 +1714,16 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           ce.destroy();
         }
 
+        /** Join until the empty room's seed has been released to this editor (no fixed sleep). */
+        const joinUntilSeed = async (client: WsClient, fileId: string) => {
+          let joined = await joinLive(client, vault, fileId);
+          for (let attempt = 0; attempt < 400 && !joined.seed; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            joined = await joinLive(client, vault, fileId);
+          }
+          return joined;
+        };
+
         // A writer that gets the seed and leaves before sending it frees the empty room for the
         // next editor, instead of leaving a room that can never be seeded.
         const first = await liveClient(env.token, established.session);
@@ -1724,8 +1734,7 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           expect(j1.seed).toBe(true);
           first.sendBinary(liveEncode(LIVE.leave, { vault, sessionId: j1.sessionId }));
           first.destroy();
-          await new Promise((resolve) => setTimeout(resolve, 25));
-          const j2 = await joinLive(second, vault, file2);
+          const j2 = await joinUntilSeed(second, file2);
           expect(j2.seed).toBe(true);
           expect(j2.sessionId).toBe(j1.sessionId);
         } finally {
@@ -1733,9 +1742,10 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           second.destroy();
         }
 
-        // A writer's seed frame is lost, a second writer seeds the room, then the first writer
-        // rejoins: its own update still goes into the room beside the second writer's seed, so
-        // neither writer's text is lost (#vk3am832).
+        // A writer's seed frame is lost (its socket drops with no live.leave, so handleLiveClose
+        // releases the seed), a second writer seeds the room, then the first writer rejoins: its
+        // own update still goes into the room beside the second writer's seed, so neither writer's
+        // text is lost (#vk3am832).
         const secondDevice = await openDevice(env, "seed-second");
         const lost = await liveClient(env.token, established.session);
         const winner = await liveClient(env.token, secondDevice.session);
@@ -1744,10 +1754,8 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         try {
           const jA = await joinLive(lost, vault, file3);
           expect(jA.seed).toBe(true);
-          lost.sendBinary(liveEncode(LIVE.leave, { vault, sessionId: jA.sessionId }));
           lost.destroy();
-          await new Promise((resolve) => setTimeout(resolve, 25));
-          const jB = await joinLive(winner, vault, file3);
+          const jB = await joinUntilSeed(winner, file3);
           expect(jB.seed).toBe(true);
           expect(jB.sessionId).toBe(jA.sessionId);
           const frameB = await makeFrame({ key, epoch: 1, account: env.accountId, device: secondDevice.deviceId, vault, file: file3, session: jB.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
