@@ -702,8 +702,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             sessionId = null;
             expectedSession = null;
             joined = false;
-            unsubscribe?.();
-            unsubscribe = null;
             state();
             emitPageState();
           } else {
@@ -720,7 +718,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             const code = typeof event.code === "string" ? event.code : undefined;
             showUnavailable(code ?? "refused", code);
           }
-          if (ended && !sessionEnded) armRetry(true);
+          // #vg7dsqx9 / #icrzufn7: a full room refuses the join again; never loop reopen on it.
+          const roomFull = event.reason === "refused" && event.code === "live_session_full";
+          if (ended && !sessionEnded && !roomFull) armRetry(true);
         }
       };
 
@@ -978,6 +978,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           let buffering = true;
           const accept = (event: LiveEvent) =>
             !(expectedSession !== null && typeof event.sessionId === "string" && event.sessionId !== "" && event.sessionId !== expectedSession);
+          unsubscribe?.();
           unsubscribe = bridge.subscribe("", options.path, (event) => {
             if (buffering) buffered.push(event);
             else if (accept(event)) onEvent(event);

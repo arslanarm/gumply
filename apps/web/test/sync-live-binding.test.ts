@@ -2161,7 +2161,6 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         expect(opens).toHaveLength(1);
         listener!({ event: "ended" });
         await settle();
-        expect(listener).toBeNull();
         expect(closed).toEqual(["r.md"]);
         expect(editor.getText().trim()).toBe("Alpha");
         typeAtEnd(editor, " typed");
@@ -2297,6 +2296,79 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       } finally {
         page.done();
         warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#vg7dsqx9 / #icrzufn7: a full-room refusal never arms a retry; edit, focus and ready do not open", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const readyListeners = new Set<() => void>();
+      let opens = 0;
+      let flushes = 0;
+      const unavailable: unknown[] = [];
+      const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
+      window.addEventListener("gumply:live-unavailable", onUnavailable);
+      const bridge: LiveBridge = {
+        open: async () => { opens += 1; return { sessionId: "s1", role: "seed" }; },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: (next) => { readyListeners.add(next); return () => readyListeners.delete(next); },
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => { flushes += 1; return true; } }),
+      ]);
+      try {
+        await settle();
+        expect(opens).toBe(1);
+        listener!({ event: "ended", reason: "refused", code: "live_session_full" });
+        await settle();
+        expect(unavailable).toContainEqual({ pageId: "r", code: "live_session_full" });
+        expect(readyListeners.size).toBe(0);
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
+        window.dispatchEvent(new window.Event("focus"));
+        for (const next of readyListeners) next();
+        await settle();
+        expect(opens).toBe(1);
+        expect(flushes).toBe(0);
+      } finally {
+        editor.destroy();
+        window.removeEventListener("gumply:live-unavailable", onUnavailable);
+        warn.mockRestore();
+      }
+    });
+
+    it("#thnjp9wv / #icrzufn7: an owner page whose open fails offline before the socket is ready rejoins on ready", async () => {
+      fakeClock();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const answers: Array<{ error: string } | { sessionId: string; role: "seed" | "bind" }> = [{ error: "offline" }, { sessionId: "s2", role: "bind" }];
+      let opened = 0;
+      const bridge: LiveBridge = {
+        open: async () => { opened += 1; return answers[Math.min(opened - 1, answers.length - 1)]!; },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: (next) => { readyListeners.add(next); return () => readyListeners.delete(next); },
+      };
+      const readyListeners = new Set<() => void>();
+      const editor = makeEditor("Owner text", [createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true })]);
+      const room = roomOf("Owner text and peer");
+      try {
+        await tick();
+        expect(opened).toBe(1);
+        for (const next of [...readyListeners]) next();
+        await tick(RETRY_BACKOFF_MS);
+        expect(opened).toBe(2);
+        expect(listener).not.toBeNull();
+        listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+        listener!({ event: "joined" });
+        expect(readMarkdown(editor)).toBe("Owner text and peer");
+      } finally {
+        editor.destroy();
+        room.destroy();
         vi.useRealTimers();
       }
     });

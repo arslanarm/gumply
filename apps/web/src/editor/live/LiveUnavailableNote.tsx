@@ -19,9 +19,9 @@ export function LiveUnavailableNote({ pageId }: { pageId: string }) {
       setNote(detail.code === "live_session_full" ? "full" : "unavailable");
     };
     const onState = (event: Event) => {
-      const detail = (event as CustomEvent<{ pageId?: unknown; active?: unknown; connecting?: unknown; code?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ pageId?: unknown; active?: unknown; connecting?: unknown }>).detail;
       if (detail?.pageId !== pageId) return;
-      if (detail.active === true || detail.connecting === true || detail.code === "live_session_full") setNote(null);
+      if (detail.active === true || detail.connecting === true) setNote(null);
     };
     window.addEventListener("gumply:live-unavailable", onUnavailable);
     window.addEventListener("gumply:live-page-state", onState);
