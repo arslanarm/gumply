@@ -46,7 +46,7 @@ export type LivePageEvent = {
   peerEvent?: "joined" | "left";
   seq?: number;
   copyPath?: string;
-  /** For `event:"ended"`: `refused` when this device's rejoin was refused, not a room that ended. */
+  /** For `event:"ended"`: `refused` when this device's rejoin or update was refused, not a room that ended. */
   reason?: "refused";
   /** The server's error code for a refused join or rejoin (#sy2rben6). */
   code?: string;

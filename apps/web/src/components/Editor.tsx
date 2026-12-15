@@ -79,9 +79,9 @@ import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.j
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
+import { LiveUnavailableNote } from "../editor/live/LiveUnavailableNote.js";
 import { ReloadFreeze, setReloadFrozen } from "../editor/reload-freeze.js";
 import { carryLivePage, rememberedLivePageState } from "../editor/live/live-presence-core.js";
-import { LiveUnavailable } from "../editor/live/LiveUnavailable.js";
 import { liveSaveState } from "../lib/live-save-state.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
@@ -1496,7 +1496,7 @@ export function Editor({
           }
         }}
       />
-      <LiveUnavailable pageId={page.id} />
+      <LiveUnavailableNote pageId={page.id} />
       <EditorContent editor={editor} />
       {/* After the editor in DOM order, so the ink toolbar never sits before the
           body in the Tab order; its fixed position is unchanged. */}

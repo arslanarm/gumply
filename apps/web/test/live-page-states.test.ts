@@ -5,7 +5,7 @@ import { act } from "react-dom/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setupDom } from "./support/editor.js";
 import { LivePageStates } from "../src/editor/live/LivePageStates.js";
-import { LiveUnavailable } from "../src/editor/live/LiveUnavailable.js";
+import { LiveUnavailableNote } from "../src/editor/live/LiveUnavailableNote.js";
 import { liveCompareTarget } from "../src/editor/live/live-compare.js";
 import { rememberLivePageState } from "../src/editor/live/live-presence-core.js";
 import { setLanguage } from "../src/i18n/index.js";
@@ -110,7 +110,7 @@ describe("#5tuxvscu: the \"unavailable\" notice", () => {
   const unavailable = (pageId: string) => window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId } }));
 
   it("#icrzufn7: connecting hides unavailable; a failed retry shows it again", async () => {
-    await act(async () => root.render(createElement(LiveUnavailable, { pageId: "p" })));
+    await act(async () => root.render(createElement(LiveUnavailableNote, { pageId: "p" })));
     await act(async () => unavailable("p"));
     expect(container.querySelector('[data-testid="live-unavailable"]')).not.toBeNull();
     await act(async () => state("p", { connecting: true }));
@@ -122,7 +122,7 @@ describe("#5tuxvscu: the \"unavailable\" notice", () => {
   });
 
   it("shows for its page only, and goes once the page is live again", async () => {
-    await act(async () => root.render(createElement(LiveUnavailable, { pageId: "p" })));
+    await act(async () => root.render(createElement(LiveUnavailableNote, { pageId: "p" })));
     expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
     await act(async () => unavailable("other"));
     expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();

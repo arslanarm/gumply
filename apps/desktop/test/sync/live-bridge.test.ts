@@ -1575,3 +1575,61 @@ describe("#qh4q9byk: the server's error string is logged only when it is a code"
     await state.when(() => logs, (lines) => lines.includes("live_refused:session_gone"));
   });
 });
+
+describe("#vg7dsqx9: a room refusing an update with 409 live_session_full", () => {
+  it("ends the live session cleanly: the typed frame stays in the outbox, the page saves and syncs normally", async () => {
+    const socket = new FakeSocket();
+    const logs: string[] = [];
+    const events: LiveBridgeEvent[] = [];
+    const order: string[] = [];
+    const state = tracker();
+    const H = "b".repeat(64);
+    const editorDoc = new Y.Doc();
+    editorDoc.getText("t").insert(0, "typed before the room was full");
+    const typedSV = b64(Y.encodeStateVector(editorDoc));
+    const fileId = "f-full";
+    const box = createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key });
+    const record = (step: string) => { order.push(step); state.changed(); };
+    let onEnded = (): void => undefined;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: () => box,
+      emit: (event) => { events.push(event); state.changed(); if (event.event === "ended") queueMicrotask(onEnded); },
+      log: (code) => { logs.push(code); state.changed(); },
+      flush: async () => { record("saved"); },
+      fileTextHash: async () => H,
+      onPageOpen: () => record("hold"),
+      onPageClose: () => record("release:Note.md"),
+      onReleased: () => record("round"),
+    });
+    // The page answers `ended` with its room-doc report, as the editor does.
+    onEnded = () => bridge.close("Note.md", { v: 1, sv: typedSV, hash: H });
+    await bridge.open({ path: "Note.md", fileId, readOnly: false });
+    const joinId = (socket.headers.find((header) => typeof header.id === "string") as { id: string }).id;
+    bridge.update("Note.md", b64(Y.encodeStateAsUpdate(editorDoc)));
+    await vi.waitFor(async () => expect((await box.load()).entries).toHaveLength(1), { timeout: 4_000 });
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 409, error: "live_session_full", type: LIVE_UPDATE, id: joinId, sessionId: "s1" }));
+
+    await state.when(() => order, (steps) => steps.includes("round"));
+    expect(order.filter((step) => step !== "saved")).toEqual(["hold", "release:Note.md", "round"]);
+    expect(order.includes("saved")).toBe(true);
+    expect(order.indexOf("saved")).toBeLessThan(order.indexOf("release:Note.md"));
+    const ended = events.find((event) => event.event === "ended");
+    expect(ended).toMatchObject({ reason: "refused", code: "live_session_full" });
+    expect(logs).toContain("live_session_full");
+    expect(logs.filter((line) => line.startsWith("live_error:"))).toEqual([]);
+    // The refused frame is still in the outbox (and marked saved once the file holds it).
+    await state.when(() => logs, (lines) => lines.includes("live_outbox_saved:1"));
+    const entries = (await box.load()).entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.saved).toBe(true);
+    const decoded = new Y.Doc();
+    Y.applyUpdate(decoded, entries[0]!.update);
+    expect(decoded.getText("t").toString()).toBe("typed before the room was full");
+    decoded.destroy();
+    editorDoc.destroy();
+  });
+});

@@ -1940,6 +1940,96 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
+      it("L-S1-11 without a snapshot a room keeps every update and baseIndex stays 0 for as long as it lives", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "keep-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "keep-b");
+        const vault = await newVault(a.session);
+        const file = "file-keep";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        const cc = await liveClient(env.token, (await openDeviceAs(env.baseUrl, env.token, env.accountId, "keep-c")).session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+          const frames: Uint8Array[] = [];
+          for (let counter = 0; counter < 3; counter += 1) {
+            const frame = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter, kind: LIVE_KIND_Y_UPDATE });
+            frames.push(frame);
+            ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, frame));
+            await cb.waitBinary((bytes) => liveDecode(bytes).type === LIVE.updateOut);
+          }
+          // A connected room outlives the 24 h empty-room cleanup; its updates are not pruned by age.
+          env.clock.advance(25 * HOUR);
+          const fresh = await joinLive(cc, vault, file);
+          expect(fresh.seed).toBe(false);
+          expect(fresh.sessionId).toBe(ja.sessionId);
+          expect(fresh.baseIndex).toBe(0);
+          expect(fresh.snapshot).toBeNull();
+          expect(fresh.updates).toEqual(frames.map(b64));
+        } finally {
+          ca.destroy();
+          cb.destroy();
+          cc.destroy();
+        }
+      });
+
+      it("L-S1-12 a room refuses an update past its 16 MB limit with 409 live_session_full, keeping the stored updates and serving them all", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "full-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "full-b");
+        const vault = await newVault(a.session);
+        const file = "file-full";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+          const LIMIT = 16 * 1024 * 1024;
+          const frames: Uint8Array[] = [];
+          let refusedIndex = -1;
+          let refusedFrame: Uint8Array | null = null;
+          for (let counter = 0; counter < 20; counter += 1) {
+            // ~2 MiB per update, so the limit is reached in a handful of frames.
+            const frame = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter, kind: LIVE_KIND_Y_UPDATE, payload: new Uint8Array(2 * 1024 * 1024) });
+            const id = `full-${counter}`;
+            ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId, id }, frame));
+            const accepted = cb.waitBinary((bytes) => {
+              const message = liveDecode(bytes);
+              return message.type === LIVE.updateOut && message.header.index === counter;
+            }).then(() => "accepted" as const, () => "none" as const);
+            const refused = ca.waitBinary((bytes) => {
+              const message = liveDecode(bytes);
+              return message.type === LIVE.error && message.header.id === id;
+            }).then((bytes) => ({ kind: "refused" as const, header: liveDecode(bytes).header }), () => ({ kind: "none" as const }));
+            const outcome = await Promise.race([accepted, refused]);
+            if (outcome === "accepted") {
+              frames.push(frame);
+              continue;
+            }
+            expect(outcome).toMatchObject({ kind: "refused" });
+            if (outcome === "none" || outcome.kind !== "refused") throw new Error("update was neither accepted nor refused");
+            expect(outcome.header).toMatchObject({ status: 409, error: "live_session_full", type: LIVE.update, id, sessionId: ja.sessionId });
+            refusedIndex = counter;
+            refusedFrame = frame;
+            break;
+          }
+          expect(refusedIndex).toBeGreaterThan(0);
+          expect(refusedFrame).not.toBeNull();
+          const acceptedBytes = frames.reduce((total, frame) => total + frame.length, 0);
+          expect(acceptedBytes).toBeLessThanOrEqual(LIMIT);
+          expect(acceptedBytes + refusedFrame!.length).toBeGreaterThan(LIMIT);
+          // The refused frame is not stored; every accepted update is still served from index 0.
+          const stored = await joinLive(cb, vault, file, ja.sessionId);
+          expect(stored.baseIndex).toBe(0);
+          expect(stored.snapshot).toBeNull();
+          expect(stored.updates).toEqual(frames.map(b64));
+        } finally {
+          ca.destroy();
+          cb.destroy();
+        }
+      });
+
       it("L-S1-7 snapshots use absolute indices, so racing compaction loses no update", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-a");
         const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-b");

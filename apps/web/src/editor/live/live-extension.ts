@@ -451,10 +451,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           detail: { pageId: pageIdNow(), ...snapshot },
         }));
       };
-      const showUnavailable = (code: string) => {
-        if (code === "not_live" || shownUnavailable === code) return;
-        shownUnavailable = code;
-        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
+      const showUnavailable = (code: string, detailCode?: string) => {
+        const shown = `${code}:${detailCode ?? ""}`;
+        if (code === "not_live" || shownUnavailable === shown) return;
+        shownUnavailable = shown;
+        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", {
+          detail: { pageId: pageIdNow(), ...(detailCode ? { code: detailCode } : {}) },
+        }));
       };
       const clearUnavailable = () => { shownUnavailable = null; };
       const emitPresence = () => {
@@ -713,7 +716,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             emitPresence();
           }
           // #k45ep9f4: the rejoin after a lost connection was refused: a normal page that says so.
-          if (event.reason === "refused") showUnavailable("refused");
+          if (event.reason === "refused") {
+            const code = typeof event.code === "string" ? event.code : undefined;
+            showUnavailable(code ?? "refused", code);
+          }
           if (ended && !sessionEnded) armRetry(true);
         }
       };
