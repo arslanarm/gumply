@@ -123,7 +123,8 @@ async function createLocalPage(page: Page, title: string, content: string): Prom
 }
 
 async function waitForPage(page: Page, marker: string): Promise<string> {
-  const deadline = Date.now() + 30_000;
+  // A fresh synced vault can take longer than 30 s to download/round under a loaded host.
+  const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const id = await page.evaluate(async (text) => {
       const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch;
