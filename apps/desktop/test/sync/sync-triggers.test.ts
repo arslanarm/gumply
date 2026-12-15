@@ -241,7 +241,7 @@ describe("W2 watcher trigger", () => {
       const path = join(w.dir, "Plan.md");
       const store = w.store as unknown as { echoChecks: Map<string, unknown>; judgeWaitingNow(key: string): void };
       /** The watcher heard the file and is waiting to judge it. */
-      const heard = () => vi.waitFor(() => expect(store.echoChecks.has(path)).toBe(true), { timeout: 10_000, interval: 20 });
+      const heard = () => vi.waitFor(() => expect(store.echoChecks.has(path)).toBe(true), { timeout: 4_000, interval: 20 });
       try {
         await write(w.store, "Plan.md", "same\n");
         await settle();
@@ -253,6 +253,8 @@ describe("W2 watcher trigger", () => {
         await file.close();
         store.judgeWaitingNow(path);
         await settle();
+        // A watcher event for the first rewrite that arrives late is judged too before checking.
+        store.judgeWaitingNow(path);
         expect(w.seen).toEqual([]);
         // Other bytes, written the same way, are an edit.
         const other = await open(path, "w");
@@ -333,7 +335,7 @@ describe("W2 watcher trigger", () => {
       }
     });
 
-    it("after 5 s the same bytes count as an edit, and the round they start sends nothing", async () => {
+    it("after 5 s the same bytes written again count as an edit", async () => {
       const w = await watched();
       const clock = stillClock();
       try {
@@ -341,14 +343,16 @@ describe("W2 watcher trigger", () => {
         await settle();
         clock.later(5_100);
         await writeFile(join(w.dir, "Plan.md"), "same\n");
-        // By design: the write's record has run out, so this is an edit and the triggers start a round.
+        // By design: the write's record has run out, so this is an edit and the triggers see it.
         await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
       } finally {
         vi.restoreAllMocks();
         await w.done();
       }
-      // That round costs only a round: B got the page from sync, the same bytes are written again,
-      // and B's round finds nothing to send.
+    });
+
+    it("the round that same-bytes edit starts sends nothing", async () => {
+      // B got the page from sync, the same bytes are written again, and B's round finds nothing to send.
       const h = await createRuleHarness();
       try {
         const a = await h.device("A", { "Plan.md": "same\n" });
