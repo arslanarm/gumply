@@ -1,5 +1,6 @@
 /** E2 engine types (`spec/sync-manifest` §4, §7.1, §9). Pure data; no vault I/O. */
 import { keptStamp, type LiveStamp } from "./live/live-stamp.js";
+import { keptCopyOrigin, type CopyOrigin } from "./copy-origin.js";
 
 export type FileKind = "page" | "board" | "base" | "ink" | "settings" | "obsidian" | "file";
 
@@ -16,6 +17,8 @@ export interface ManifestEntry {
   epoch: number;
   /** #2cfkvgw7: a page's put from a live room names its room state (`LiveStamp`, read with `readStamp`). */
   live?: object;
+  /** #sedjmvjg: conflict-copy origin (`CopyOrigin` v1); older copies have none. */
+  copy?: CopyOrigin;
 }
 
 export interface Manifest {
@@ -39,6 +42,8 @@ export type Change =
       revives?: string;
       /** #2cfkvgw7: a page committed from a live room, as that room's state (older versions ignore it). */
       live?: LiveStamp;
+      /** #sedjmvjg: conflict-copy origin (`CopyOrigin` v1); older clients ignore it. */
+      copy?: CopyOrigin;
     }
   | { op: "move"; fileId: string; path: string }
   | { op: "remove"; fileId: string }
@@ -134,6 +139,7 @@ export function entryFromPut(change: Extract<Change, { op: "put" }>): ManifestEn
     blobId: change.blobId,
     epoch: change.epoch,
     ...live(change.live),
+    ...(keptCopyOrigin(change.copy) ? { copy: keptCopyOrigin(change.copy)! } : {}),
   };
 }
 

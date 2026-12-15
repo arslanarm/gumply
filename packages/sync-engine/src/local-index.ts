@@ -4,6 +4,7 @@ import { readFile, readdir, rm } from "./platform-fs.js";
 import { atomicWrite } from "./fs-retry.js";
 import { join } from "./platform-path.js";
 import { EngineError, localPath, manifestPath, type FileKind, type ManifestEntry, type StoredHead } from "./types.js";
+import { keptCopyOrigin, type CopyOrigin } from "./copy-origin.js";
 import { keptStamp } from "./live/live-stamp.js";
 
 export interface IndexRow {
@@ -28,6 +29,8 @@ export interface IndexRow {
   scanHash?: string;
   /** When those bytes were hashed (for the racy-stat window). */
   scanAt?: number;
+  /** #sedjmvjg: conflict-copy origin (`CopyOrigin` v1); absent on older copies. */
+  copy?: CopyOrigin;
 }
 
 /**
@@ -107,6 +110,7 @@ function parseDeferred(value: unknown): DeferredChange {
       blobId: entry.blobId,
       epoch: entry.epoch,
       ...(keptStamp(entry.live) ? { live: keptStamp(entry.live) } : {}),
+      ...(keptCopyOrigin(entry.copy) ? { copy: keptCopyOrigin(entry.copy)! } : {}),
     },
     ...(typeof item.device === "string" ? { device: item.device } : {}),
     ...(typeof item.account === "string" ? { account: item.account } : {}),
@@ -142,6 +146,7 @@ export function parseIndex(raw: unknown): LocalIndexData {
       ...(row.scanIno !== undefined ? { scanIno: row.scanIno } : {}),
       ...(row.scanHash !== undefined ? { scanHash: row.scanHash } : {}),
       ...(row.scanAt !== undefined ? { scanAt: row.scanAt } : {}),
+      ...(keptCopyOrigin(row.copy) ? { copy: keptCopyOrigin(row.copy)! } : {}),
     };
   });
   const folders = Array.isArray(data.folders) ? data.folders.filter((folder): folder is string => typeof folder === "string").map(manifestPath) : [];
@@ -170,11 +175,14 @@ export async function saveIndex(file: string, data: LocalIndexData): Promise<voi
 }
 
 export function upsertRow(data: LocalIndexData, row: IndexRow): LocalIndexData {
+  const previous = data.rows.find((existing) => existing.fileId === row.fileId);
+  const copy = keptCopyOrigin(row.copy) ?? previous?.copy;
   const rows = data.rows.filter((existing) => existing.fileId !== row.fileId);
   rows.push({
     ...row,
     path: manifestPath(row.path),
     localPath: localPath(row.localPath),
+    ...(copy ? { copy } : {}),
   });
   return { ...data, rows };
 }

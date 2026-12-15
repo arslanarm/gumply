@@ -1295,6 +1295,229 @@ describe("E7 two-device outcomes", () => {
     });
   });
 
+  describe("#sedjmvjg: recorded conflict-copy origins and server order", () => {
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const indexRows = async (d: Device) => {
+      const index = JSON.parse(await readFile(join(d.binding, "index.json"), "utf8")) as {
+        head: { seq: number; frameHash: string } | null;
+        rows: Array<{ fileId: string; path: string; localPath: string; kind: string; base: string | null; copy?: unknown }>;
+      };
+      return index;
+    };
+    const writeHandoff = async (d: Device, copies: Array<{ path: string; of: string; base: string; seq?: number }>) => {
+      await writeFile(join(d.binding, "conflict-origins.json"), JSON.stringify({ v: 1, copies }));
+    };
+    /** Append a commit (release-2 style) that adds the recorded origin to an already uploaded copy. */
+    const stampCopy = async (d: Device, fileId: string, of: string, base: string) => {
+      const index = await indexRows(d);
+      const row = index.rows.find((entry) => entry.fileId === fileId);
+      expect(row).toBeTruthy();
+      const bytes = new Uint8Array(await readFile(join(d.root, row!.localPath)));
+      const seq = (index.head?.seq ?? 0) + 1;
+      const blobId = await computeBlobId(vaultKey, vaultId, bytes);
+      const result = await uploadRound({
+        remote: d.remote,
+        vaultId,
+        epoch: 1,
+        vaultKey,
+        seq,
+        prev: index.head?.frameHash ?? null,
+        author: { account: accountId, device: deviceId, deviceName: "stamp" },
+        intent: { kind: "edit" },
+        changes: [{
+          op: "put",
+          fileId,
+          path: row!.path,
+          kind: row!.kind as "page",
+          hash: hash(Buffer.from(bytes).toString("utf8")),
+          size: bytes.length,
+          blobId,
+          epoch: 1,
+          base: row!.base,
+          copy: { v: 1, of, base, seq },
+        }],
+        outboxFile: join(d.binding, `stamp-${fileId}.outbox`),
+        readBlob: async () => new Uint8Array(bytes),
+        existingPaths: new Map(),
+        now: () => new Date("2026-12-08T04:30:05Z"),
+      });
+      expect(result.commits).toBe(1);
+      return seq;
+    };
+    const uploadServerCopy = async (d: Device, path: string, content: string, of: string, base: string) => {
+      const index = await indexRows(d);
+      const seq = (index.head?.seq ?? 0) + 1;
+      const bytes = new TextEncoder().encode(content);
+      const blobId = await computeBlobId(vaultKey, vaultId, bytes);
+      const result = await uploadRound({
+        remote: d.remote,
+        vaultId,
+        epoch: 1,
+        vaultKey,
+        seq,
+        prev: index.head?.frameHash ?? null,
+        author: { account: accountId, device: deviceId, deviceName: "B" },
+        intent: { kind: "edit" },
+        changes: [{
+          op: "put",
+          fileId: `copy-${hash(path).slice(0, 16)}`,
+          path,
+          kind: "page",
+          hash: base,
+          size: bytes.length,
+          blobId,
+          epoch: 1,
+          base: null,
+          copy: { v: 1, of, base, seq },
+        }],
+        outboxFile: join(d.binding, `server-copy-${hash(path).slice(0, 8)}.outbox`),
+        readBlob: async () => bytes,
+        existingPaths: new Map(),
+        now: () => new Date("2026-12-08T04:30:05Z"),
+      });
+      expect(result.commits).toBe(1);
+      return seq;
+    };
+    const copiesIn = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict")).sort();
+    const OLD = "Plan (Gumply sync conflict 2026-12-08 043000 Laptop).md";
+
+    it("matches same-conflict copies across a source-page rename by their recorded origin, keeping the server-first copy", async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
+      const fromA = hash("from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      // The source page is renamed between the two copies.
+      await a.store.syncMove("Plan.md", "Renamed.md", "rename");
+      await a.sync.run();
+      // A's local copy keeps the old name; the server copy has the new name and recorded origin.
+      await writeFile(join(a.root, OLD), "from A\n");
+      await writeHandoff(a, [{ path: OLD, of: planId, base: fromA }]);
+      const bMade = "Renamed (Gumply sync conflict 2026-12-08 043005 B).md";
+      await uploadServerCopy(a, bMade, "from A\n", planId, fromA);
+      const logsA: string[] = [];
+      await a.restart({ log: (line: string) => logsA.push(line) }).run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([bMade]);
+      expect(await copiesIn(b.root)).toEqual([bMade]);
+      for (const root of [a.root, b.root]) expect(await readFile(join(root, bMade!), "utf8")).toBe("from A\n");
+      expect(logsA.some((line) => line.startsWith("conflict_copy_legacy"))).toBe(false);
+      // The handoff entry was consumed once the copy was attached.
+      expect(JSON.parse(await readFile(join(a.binding, "conflict-origins.json"), "utf8"))).toEqual({ v: 1, copies: [] });
+    });
+
+    it("orders same-conflict copies by server seq, not skewed device clocks", async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
+      const fromA = hash("from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      // A's local copy has the earlier clock stamp (04:30:00) but is not uploaded yet.
+      await writeFile(join(a.root, OLD), "from A\n");
+      await writeHandoff(a, [{ path: OLD, of: planId, base: fromA }]);
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const [bMade] = await copiesIn(b.root);
+      expect(bMade).toContain("043005");
+      const bCopyId = (await indexRows(b)).rows.find((row) => row.path === bMade)!.fileId;
+      await stampCopy(b, bCopyId, planId, fromA);
+      const aSync = a.restart();
+      await aSync.run();
+      await b.sync.run();
+      // The server copy (B's, later clock) reached the server first and stays; A's local copy goes.
+      expect(await copiesIn(a.root)).toEqual([bMade]);
+      expect(await copiesIn(b.root)).toEqual([bMade]);
+      expect(await readFile(join(a.root, bMade!), "utf8")).toBe("from A\n");
+    });
+
+    it("an edited copy is not the same conflict and is kept beside the other", async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
+      const fromA = hash("from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      // Recorded base is A's version, but the local copy was edited afterwards.
+      await writeFile(join(a.root, OLD), "from A edited\n");
+      await writeHandoff(a, [{ path: OLD, of: planId, base: fromA }]);
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const [bMade] = await copiesIn(b.root);
+      const bCopyId = (await indexRows(b)).rows.find((row) => row.path === bMade)!.fileId;
+      await stampCopy(b, bCopyId, planId, fromA);
+      await a.restart().run();
+      await b.sync.run();
+      await a.sync.run();
+      for (const root of [a.root, b.root]) {
+        const copies = await copiesIn(root);
+        expect(copies).toHaveLength(2);
+        expect((await Promise.all(copies.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "from A edited\n"]);
+      }
+    });
+
+    it("legacy copies without origins keep today's rule and log conflict_copy_legacy, and mixed falls back too", async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      await writeFile(join(a.root, OLD), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const [bMade] = await copiesIn(b.root);
+      // Mixed: only the local copy has an origin. Legacy clock order keeps A's earlier name.
+      await writeHandoff(a, [{ path: OLD, of: planId, base: hash("from A\n") }]);
+      const logs: string[] = [];
+      await a.restart({ log: (line: string) => logs.push(line) }).run();
+      expect(logs).toContain("conflict_copy_legacy:mixed");
+      expect(logs).toContain("conflict_copy_legacy:no_seq");
+      expect(await copiesIn(a.root)).toEqual([OLD]);
+      // An unreadable handoff is ignored and logged; it never fails the round.
+      const c = await device("C", { "Plan.md": "same\n" });
+      await c.sync.run();
+      await writeFile(join(c.root, OLD), "from A\n");
+      await writeFile(join(c.binding, "conflict-origins.json"), "{not json");
+      const logs2: string[] = [];
+      await expect(c.restart({ log: (line: string) => logs2.push(line) }).run()).resolves.toBeTruthy();
+      expect(logs2).toContain("conflict_origins_unreadable:parse");
+    });
+
+    it("snapshots, commits and the local index preserve a valid copy origin and drop an unknown version", async () => {
+      const { applyCommit, decodeSnapshot, encodeSnapshot, snapshotOf } = await import("../../../src/sync/engine/manifest.js");
+      const { emptyManifest, entryFromPut } = await import("../../../src/sync/engine/types.js");
+      const { parseIndex } = await import("../../../src/sync/engine/local-index.js");
+      const copy = { v: 1 as const, of: "page-origin", base: "a".repeat(64), seq: 7 };
+      const put = { op: "put" as const, fileId: "copy-id", path: OLD, kind: "page" as const, hash: "a".repeat(64), size: 1, blobId: "b".repeat(44), epoch: 1, base: null, copy };
+      expect(entryFromPut(put).copy).toEqual(copy);
+      const manifest = applyCommit(emptyManifest(), { v: 1, prev: null, author: { account: "a", device: "d", deviceName: "A" }, at: "2026-12-08T04:30:05Z", intent: { kind: "edit" }, changes: [put] });
+      expect(manifest.files.get("copy-id")?.copy).toEqual(copy);
+      const decoded = decodeSnapshot(encodeSnapshot(snapshotOf(manifest, 1, null)));
+      expect(decoded.files.find((entry) => entry.fileId === "copy-id")?.copy).toEqual(copy);
+      // A newer copy version is ignored (legacy fallback), not a decode failure.
+      const newer = snapshotOf(emptyManifest(), 1, null);
+      newer.files = [{ ...put, copy: { ...copy, v: 2 } as unknown as typeof copy }];
+      expect(decodeSnapshot(encodeSnapshot(newer)).files[0]?.copy).toBeUndefined();
+      const index = parseIndex({ v: 1, head: null, rows: [{ fileId: "copy-id", path: OLD, localPath: OLD, kind: "page", base: null, blobId: "b".repeat(44), epoch: 1, copy }], folders: [] });
+      expect(index.rows[0]?.copy).toEqual(copy);
+      const newerIndex = parseIndex({ v: 1, head: null, rows: [{ fileId: "copy-id", path: OLD, localPath: OLD, kind: "page", base: null, blobId: "b".repeat(44), epoch: 1, copy: { ...copy, v: 9 } }], folders: [] });
+      expect(newerIndex.rows[0]?.copy).toBeUndefined();
+    });
+  });
+
   it("at the snapshot threshold, the snapshot seq is the head and holds the new file", async () => {
     const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
     await a.sync.run();
