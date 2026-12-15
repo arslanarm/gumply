@@ -1707,6 +1707,41 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     }
   });
 
+  it("#rwxt36fx: a plain local or signed-out vault stays quiet with no live unavailable note", async () => {
+    const host = window as unknown as { gumplySync?: unknown };
+    let opened = false;
+    for (const phase of ["needs-setup", "signed-out", "ready"] as const) {
+      host.gumplySync = {
+        command: async (name: string) => name === "sync.state"
+          ? { ok: true, result: { phase, accountId: "a", deviceId: "d", deviceName: "Firefox" } }
+          : { ok: true, result: { sessionId: "s", role: "bind" } },
+      };
+      const page = waitingPage("Alpha", async () => { opened = true; return { sessionId: "s", role: "bind" }; });
+      try {
+        await settle();
+        expect(page.editor.isEditable).toBe(true);
+        expect(page.unavailable).toEqual([]);
+        expect(opened).toBe(false);
+      } finally {
+        page.done();
+      }
+    }
+    delete host.gumplySync;
+  });
+
+  it("#rwxt36fx: an open that fails for another reason also says live is unavailable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = waitingPage("Alpha", async () => ({ error: "not_ready" }));
+    try {
+      await settle();
+      expect(page.editor.isEditable).toBe(true);
+      expect(page.unavailable).toEqual([{ pageId: "p" }]);
+    } finally {
+      page.done();
+      warn.mockRestore();
+    }
+  });
+
   it("closing a page whose open still waits ends that open", async () => {
     const page = waitingPage("Alpha", () => new Promise(() => undefined));
     await settle();

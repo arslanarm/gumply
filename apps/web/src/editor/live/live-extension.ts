@@ -723,7 +723,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (disposed) return;
           if (known && typeof current?.vaultId !== "string") {
-            // Not synced: no session; return the page to normal editing.
+            // Not synced (unbound or signed out): no session; return the page to a quiet normal one.
             stopWaiting();
             if (wasEditable) editor.setEditable(true);
             return;
@@ -761,8 +761,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             unsubscribe = null;
             stopWaiting();
             if (!readOnly && wasEditable) editor.setEditable(true);
-            // No connection: the page is a normal one until it is opened again, and says so.
-            if (result.error === "offline" && !disposed && !sessionEnded) {
+            // No connection (or any other failure to open): the page is a normal one and says
+            // live editing is unavailable. Only `not_live` (live editing off / page not synced)
+            // stays a quiet normal page.
+            if (result.error !== "not_live" && !disposed && !sessionEnded) {
               window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
             }
             return;

@@ -32,6 +32,7 @@ import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
 import { SyncSocketTrigger } from "./trigger.js";
 import { WakeWatch } from "./wake-watch.js";
 import { BrowserLive, liveEditingBuilt, type LiveLocks } from "./live.js";
+import { createLiveBridgeGate } from "@gumply/sync-engine/live/live-ready";
 import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 
 export const ROOT = "/vault";
@@ -147,6 +148,9 @@ export class BrowserSyncService {
   private role: Binding["role"] | undefined;
   /** The round in progress, to wait for. */
   private current: Promise<void> | null = null;
+  /** #rwxt36fx: the startup gate, so a live open waits for the bridge instead of failing as not_live. */
+  private readonly liveGate = createLiveBridgeGate<BrowserLive>();
+  private started = false;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -155,7 +159,15 @@ export class BrowserSyncService {
     this.auth = deps.auth ?? new WorkerAuth(config);
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    this.started = true;
+    const finish = this.liveGate.begin();
+    const run = this.startInner();
+    void run.then(() => { finish(this.live ?? null); }, () => { finish(null); });
+    return run;
+  }
+
+  private async startInner(): Promise<void> {
     this.startedAs = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
@@ -364,8 +376,10 @@ export class BrowserSyncService {
   private async state(): Promise<BrowserAccountState> {
     // Signed out the binding isn't loaded, but the vault is still bound and named.
     const bound = this.binding ?? (await this.currentBinding().catch(() => null));
+    const account = await this.accountState();
     const vaultName = bound ? await readLocalVaultName(ROOT) : null;
-    return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}), ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
+    const vaultId = bound && (this.binding || account.phase === "ready") ? { vaultId: bound.vaultId } : {};
+    return { ...account, ...vaultId, ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
   }
 
   private socketEvent(event: unknown): void {
@@ -761,7 +775,18 @@ export class BrowserSyncService {
 
   async command(name: string, args: unknown): Promise<unknown> {
     if (name.startsWith("sync.live.")) {
-      // Off (kill switch), not synced, or not started yet: the page stays a normal page.
+      // #rwxt36fx: a page opened while the vault's sync service is still starting waits for the
+      // live bridge to be built rather than failing as not_live. Bounded so it cannot hang.
+      if (name === "sync.live.open" && !this.live) {
+        if (!this.started) void this.start();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          this.liveGate.wait().then(() => true),
+          new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 30_000); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+        if (!finished) throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
+      }
+      // Off (kill switch), not synced, or not started: the page stays a normal page.
       if (!this.live) throw Object.assign(new Error("not_live"), { code: "not_live" });
       return this.live.command(name, args);
     }
