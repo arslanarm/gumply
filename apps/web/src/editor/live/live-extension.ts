@@ -201,6 +201,12 @@ export interface LiveExtensionOptions {
   onReadOnly?: (readOnly: boolean) => void;
   /** #5tuxvscu: lands the pending saves before a page opens again; false when one failed. */
   flushSaves?: () => Promise<boolean>;
+  /**
+   * #89eck9ze: after a room ended, ask the host for the latest saved page before reopening.
+   * True when the page now holds the latest saved state; false when a reload/refresh is pending
+   * or failed (do not reopen from the stale live doc).
+   */
+  refreshBeforeReopen?: () => Promise<boolean>;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -702,13 +708,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             sessionId = null;
             expectedSession = null;
             joined = false;
+            needsRefresh = true;
             state();
             emitPageState();
           } else {
             emitPageState();
           }
           // Never leave the page frozen or say "Live with …" after it ended.
-          if (!readOnly && wasEditable) editor.setEditable(true);
+          if (!readOnly && wasEditable && !editor.isEditable) editor.setEditable(true, false);
           if (peers.size > 0) {
             peers.clear();
             emitPresence();
@@ -805,21 +812,22 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        * edit, focus or ready.
        */
       const REOPEN_ON_READY = new Set(["offline", "not_ready", "not_live"]);
-      let editorReadyOff: (() => void) | null = null;
-      let focusOff: (() => void) | null = null;
+      let editorUpdateOff: ((props: { transaction?: { docChanged?: boolean } }) => void) | null = null;
+      let editorFocusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      /** Set when a room ends: the next reopen must load the latest saved state first. */
+      let needsRefresh = false;
       let openAttempts = 0;
       let lastAttemptAt = -Infinity;
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
-        if (editorReadyOff) editor.off("update", editorReadyOff);
-        if (editorReadyOff) editor.off("focus", editorReadyOff);
-        editorReadyOff = null;
-        if (focusOff) window.removeEventListener("focus", focusOff);
-        focusOff = null;
+        if (editorUpdateOff) editor.off("update", editorUpdateOff);
+        if (editorFocusOff) editor.off("focus", editorFocusOff);
+        editorUpdateOff = null;
+        editorFocusOff = null;
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = null;
       };
@@ -859,16 +867,33 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             liveLog("live_reopen_unsaved");
             outcome = "retry-ready";
           } else {
-            liveLog("live_reopen");
-            opened = false;
-            joined = false;
-            sessionId = null;
-            expectedSession = null;
-            active = false;
-            if (doc || awareness) unbind();
-            if (!readOnly && wasEditable) editor.setEditable(true);
-            beginWait();
-            outcome = await startLive();
+            // #89eck9ze: after a room ended, never reopen a new room from the stale live doc;
+            // the host first brings in the latest saved state (disk/round). A pending reload
+            // destroys this editor; a failed refresh waits for main's ready.
+            let fresh = true;
+            if (needsRefresh) {
+              fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
+              if (disposed || sessionEnded) {
+                fresh = false;
+                outcome = "done";
+              }
+            }
+            if (fresh) {
+              needsRefresh = false;
+              liveLog("live_reopen");
+              opened = false;
+              joined = false;
+              sessionId = null;
+              expectedSession = null;
+              active = false;
+              if (doc || awareness) unbind();
+              if (!readOnly && wasEditable) editor.setEditable(true);
+              beginWait();
+              outcome = await startLive();
+            } else if (!disposed && !sessionEnded) {
+              liveLog("live_reopen_wait_refresh");
+              outcome = "retry-ready";
+            }
           }
         } finally {
           retrying = false;
@@ -916,11 +941,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         // lost); edit/focus retries are allowed only once per arming and never for not_live.
         listenReady();
         if (allowTouch) {
-          editorReadyOff = fire;
-          editor.on("update", fire);
+          // Only real edits retry: TipTap also emits update for transactions that don't change the
+          // document (e.g. setEditable in the closed event after ended), which must not reopen.
+          editorUpdateOff = ({ transaction }) => { if (transaction?.docChanged) fire(); };
+          editor.on("update", editorUpdateOff);
+          editorFocusOff = fire;
           editor.on("focus", fire);
-          focusOff = fire;
-          window.addEventListener("focus", fire);
         }
       };
 
@@ -1043,6 +1069,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
+          needsRefresh = false;
           openAttempts = 0;
           lastAttemptAt = -Infinity;
           clearUnavailable();

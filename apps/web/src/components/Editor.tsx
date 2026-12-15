@@ -230,6 +230,8 @@ export interface EditorProps {
   onInsertTemplate?: (request: PageTemplateRequest) => void;
   /** Show only (a page in the trash, #ppag3ugh): not editable, never saved. */
   readOnly?: boolean;
+  /** #89eck9ze: bring in the latest saved page before a live room ended under it is reopened. */
+  refreshBeforeReopen?: () => Promise<boolean>;
 }
 
 interface SlashMenuState {
@@ -333,6 +335,7 @@ export function Editor({
   onInsertTemplate,
   onOpenTag,
   readOnly = false,
+  refreshBeforeReopen,
 }: EditorProps) {
   const [menu, setMenu] = useState<SlashMenuState | null>(null);
   const menuRef = useRef<SlashMenuState | null>(null);
@@ -1002,6 +1005,7 @@ export function Editor({
           await autosave.flush();
           return !autosave.hasFailed();
         },
+        ...(refreshBeforeReopen ? { refreshBeforeReopen } : {}),
         onReadOnly: (isReadOnly) => { readMemberRef.current = isReadOnly ? page.id : null; },
         onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;

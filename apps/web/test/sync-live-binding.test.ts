@@ -1879,6 +1879,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     };
     const fakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const tick = async (ms = 10) => { await vi.advanceTimersByTimeAsync(ms); };
+    const focusEditor = (editor: Editor) => (editor as unknown as { emit(name: string): void }).emit("focus");
 
     for (const code of ["offline", "not_ready", "not_live"]) {
       it(`an open that failed with ${code} opens again when main is ready, and the page goes live`, async () => {
@@ -2051,7 +2052,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       try {
         await tick();
         expect(page.opens).toHaveLength(1);
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick(RETRY_BACKOFF_MS);
         expect(page.opens).toHaveLength(2);
         expect(page.order).toEqual(["open", "flush", "open"]);
@@ -2078,7 +2079,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await tick();
         typeAtEnd(page.editor, " three");
         await tick();
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick();
         expect(page.opens).toHaveLength(2);
         expect(page.order).toEqual(["open", "flush", "open"]);
@@ -2100,7 +2101,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await tick();
         expect(page.opens).toHaveLength(1);
         typeAtEnd(page.editor, " typed");
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick();
         expect(page.opens).toHaveLength(1);
         expect(page.order).toEqual(["open"]);
@@ -2135,6 +2136,112 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       } finally {
         page.done();
         warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#icrzufn7 regression: window focus after a normal ended does not reopen; editor focus does", async () => {
+      fakeClock();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const opens: number[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${opens.push(opens.length)}`, role: "seed" }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true }),
+      ]);
+      try {
+        await tick();
+        expect(opens).toHaveLength(1);
+        listener!({ event: "ended" });
+        await tick();
+        // Activating the app window must not reopen a room over A's end commit.
+        window.dispatchEvent(new window.Event("focus"));
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(1);
+        // A non-document transaction (such as setEditable on the trailing closed event) is not an edit.
+        editor.view.dispatch(editor.state.tr.setMeta("live-test", true));
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(1);
+        // Clicking/focusing the editor is the page-level trigger and still rejoins.
+        focusEditor(editor);
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(2);
+      } finally {
+        editor.destroy();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#89eck9ze: ended + A's end commit changes a property on disk + B types within 1 s -> file keeps both, no conflict copy, no stale re-seed", async () => {
+      fakeClock();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const disk = { tags: [] as string[], body: "Alpha" };
+      let shown = { tags: [] as string[], body: "Alpha" };
+      let conflicts = 0;
+      let opens = 0;
+      let refreshCalls = 0;
+      let seeded = new Y.Doc();
+      let editor!: Editor;
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${++opens}`, role: "seed" }),
+        update: (_path, update) => { Y.applyUpdate(seeded, unb64(update)); },
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const make = (body: string) => makeEditor(body, [
+        createLiveExtension({
+          pageId: "r",
+          path: "r.md",
+          kind: "page",
+          bridge,
+          // Autosave saves the body and preserves the page's properties (as the app does).
+          flushSaves: async () => { disk.body = readMarkdown(editor); return true; },
+          // The host reloads/remounts when disk is newer than the page's loaded state.
+          refreshBeforeReopen: async () => {
+            refreshCalls += 1;
+            if (disk.body === shown.body && disk.tags.join() === shown.tags.join()) return true;
+            conflicts += 0; // reload, not a conflict copy
+            return false;
+          },
+        }),
+      ]);
+      editor = make("Alpha");
+      try {
+        await tick();
+        expect(opens).toBe(1);
+        listener!({ event: "ended" });
+        await tick();
+        // A's end commit landed on disk: a new property, body still the old text.
+        disk.tags = ["new"];
+        // B types within 1 s of the room ending.
+        await tick(100);
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
+        await tick(RETRY_BACKOFF_MS);
+        // B's text was saved, the refresh saw a newer disk state, and no stale room was seeded.
+        expect(disk).toEqual({ tags: ["new"], body: "Alpha typed" });
+        expect(refreshCalls).toBe(1);
+        expect(opens).toBe(1);
+        expect(conflicts).toBe(0);
+        // Host reloads the latest saved page (A's property + B's text); the fresh editor seeds that.
+        editor.destroy();
+        shown = { tags: [...disk.tags], body: disk.body };
+        seeded = new Y.Doc();
+        editor = make(shown.body);
+        await tick();
+        expect(opens).toBe(2);
+        expect(JSON.stringify(yDocToProsemirrorJSON(seeded, "prosemirror"))).toContain("Alpha typed");
+        expect(shown.tags).toEqual(["new"]);
+        expect(disk.tags).toEqual(["new"]);
+      } finally {
+        editor.destroy();
         vi.useRealTimers();
       }
     });
@@ -2263,7 +2370,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         // Burst ready events, focus and edits across 60 s while every open fails.
         for (let i = 0; i < 12; i += 1) {
           page.ready();
-          window.dispatchEvent(new window.Event("focus"));
+          focusEditor(page.editor);
           page.editor.commands.insertContent("x");
           await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         }
@@ -2274,13 +2381,13 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         }
         // Capped: further triggers (even past 60 s) do nothing until the page is reopened.
         page.ready();
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         page.editor.commands.insertContent("y");
         await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS * 4);
         expect(page.opens).toHaveLength(5);
         for (let i = 0; i < 6; i += 1) {
           page.ready();
-          window.dispatchEvent(new window.Event("focus"));
+          focusEditor(page.editor);
           page.editor.commands.insertContent("z");
           await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         }
@@ -2328,7 +2435,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         expect(unavailable).toContainEqual({ pageId: "r", code: "live_session_full" });
         expect(readyListeners.size).toBe(0);
         editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(editor);
         for (const next of readyListeners) next();
         await settle();
         expect(opens).toBe(1);

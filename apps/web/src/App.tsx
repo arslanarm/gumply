@@ -1307,6 +1307,37 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [refreshFromDisk]);
 
+  /**
+   * #89eck9ze: before reopening a live room that ended under the page, the page must hold the
+   * latest saved state (the other device's end commit): never reopen from the stale live doc.
+   * If disk has a newer version, reload/remount the page (the old editor then doesn't reopen);
+   * otherwise the page already matches disk.
+   */
+  const refreshBeforeLiveReopen = useCallback(async (): Promise<boolean> => {
+    const id = selectedRef.current;
+    const loaded = pageRef.current;
+    if (!id || !loaded || loaded.id !== id) return false;
+    let list: PageMeta[];
+    try {
+      list = await api.listPages();
+    } catch {
+      return false;
+    }
+    const meta = list.find((item) => item.id === id);
+    if (!meta) return false;
+    if (meta.updated > loaded.updated) {
+      if (documentControls()?.isDirty()) return false;
+      const active = document.activeElement;
+      restoreSelection.current =
+        active instanceof HTMLElement && active.closest('[data-testid="editor-content"]')
+          ? (editorControls.current?.getSelection() ?? null)
+          : null;
+      requestPageReload();
+      return false;
+    }
+    return true;
+  }, [requestPageReload]);
+
   // Initial load: the server seeds a fresh vault; open its Welcome page once.
   // Otherwise open the first root page.
   useEffect(() => {
@@ -3688,6 +3719,7 @@ export function App() {
                       onCreateBoard={createBoardForLink}
                       onCreateBase={createBaseInPage}
                       onOpenTag={openTagSearch}
+                      refreshBeforeReopen={refreshBeforeLiveReopen}
                       onInsertTemplate={insertTemplate}
                     />
                   )}
