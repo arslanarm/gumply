@@ -108,6 +108,8 @@ interface BridgeResponse {
   ok?: boolean;
   result?: unknown;
   error?: string;
+  /** The server refused the operation for good (a 4xx live join, not an offline/startup failure). */
+  refused?: boolean;
   vaultId?: string;
 }
 
@@ -130,7 +132,7 @@ export async function syncCommand<T>(name: string, args?: unknown): Promise<T> {
   const bridge = syncBridge();
   if (!bridge) throw new Error("sync_bridge_unavailable");
   const response = await bridge.command(name, args);
-  if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error, ...(response.vaultId ? { vaultId: response.vaultId } : {}) });
+  if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error, ...(response.refused === true ? { refused: true } : {}), ...(response.vaultId ? { vaultId: response.vaultId } : {}) });
   return response.result as T;
 }
 

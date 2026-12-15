@@ -57,6 +57,7 @@ interface CommandResultMessage {
   result?: unknown;
   error?: string;
   code?: string;
+  refused?: boolean;
 }
 
 interface SyncStateMessage {
@@ -175,7 +176,7 @@ export class WorkerTransport {
       if (!entry) return;
       this.commands.delete(message.id);
       if (!message.ok) {
-        entry.reject(Object.assign(new Error(message.error ?? "command_failed"), { code: message.code ?? "command_failed" }));
+        entry.reject(Object.assign(new Error(message.error ?? "command_failed"), { code: message.code ?? "command_failed", ...(message.refused === true ? { refused: true } : {}) }));
       } else {
         entry.resolve(message.result);
       }

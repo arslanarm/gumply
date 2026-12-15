@@ -73,7 +73,7 @@ crates/                Rust (from 1.2): core logic ported for speed, Tauri host
 
 ## 7. Errors, logs and the person
 
-- Log lines are `area_event:code[:detail]` with counts or durations, e.g. `live_rejoin_refused:not_member`, `fs_retry:rename:EPERM:2`. One line per event, not per byte.
+- Log lines are `area_event:code[:detail]` with counts or durations, e.g. `live_refused:not_member`, `fs_retry:rename:EPERM:2`. One line per event, not per byte.
 - When a feature degrades (live editing unavailable, sync paused, folder not writable), the UI says so in plain words with a next step ("Choose another folder…"). Silent degradation is a bug (§1.2).
 - All user-facing text goes through i18n (en + ru; Russian is gender-neutral). No string literals in components.
 

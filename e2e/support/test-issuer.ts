@@ -17,6 +17,7 @@ interface Code {
   redirectUri: string;
   nonce: string;
   clientId: string;
+  subject: string;
 }
 
 const base64Url = (value: Buffer) => value.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -27,7 +28,7 @@ async function body(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-export async function startTestIssuer(options: { port: number; path: string; clientId: string; publicIssuer?: string }): Promise<TestIssuer> {
+export async function startTestIssuer(options: { port: number; path: string; clientId: string; publicIssuer?: string; subject?: string }): Promise<TestIssuer> {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   const codes = new Map<string, Code>();
@@ -71,7 +72,8 @@ export async function startTestIssuer(options: { port: number; path: string; cli
           return;
         }
         const code = base64Url(randomBytes(24));
-        codes.set(code, { challenge, redirectUri: redirect, nonce, clientId });
+        const subject = url.searchParams.get("subject") ?? options.subject ?? "browser-test-user";
+        codes.set(code, { challenge, redirectUri: redirect, nonce, clientId, subject });
         const target = new URL(redirect);
         target.searchParams.set("code", code);
         target.searchParams.set("state", state);
@@ -100,15 +102,17 @@ export async function startTestIssuer(options: { port: number; path: string; cli
             .setProtectedHeader({ alg: "RS256" })
             .setIssuer(publicIssuer)
             .setAudience(entry.clientId)
-            .setSubject("browser-test-user")
+            .setSubject(entry.subject)
             .setIssuedAt()
             .setExpirationTime("1h")
             .sign(privateKey as KeyLike);
-          send(res, 200, { access_token: `access-${Date.now()}`, token_type: "Bearer", expires_in: 3600, refresh_token: "refresh-1", id_token: idToken });
+          send(res, 200, { access_token: `access-${entry.subject}-${Date.now()}`, token_type: "Bearer", expires_in: 3600, refresh_token: `refresh:${entry.subject}:1`, id_token: idToken });
           return;
         }
         if (grant === "refresh_token") {
-          send(res, 200, { access_token: `access-${Date.now()}`, token_type: "Bearer", expires_in: 3600, refresh_token: `refresh-${Date.now()}` });
+          const previous = form.get("refresh_token") ?? "";
+          const subject = /^refresh:([^:]+):/.exec(previous)?.[1] ?? options.subject ?? "browser-test-user";
+          send(res, 200, { access_token: `access-${subject}-${Date.now()}`, token_type: "Bearer", expires_in: 3600, refresh_token: `refresh:${subject}:${Date.now()}` });
           return;
         }
         send(res, 400, { error: "unsupported_grant_type" });
