@@ -1079,9 +1079,12 @@ async function runSyncHostForOpenVault(): Promise<void> {
   // wait for the live bridge instead of failing as not_ready.
   const opening = vaultPath;
   const finishBridge = liveReadyGate.begin();
+  let keepPending = false;
   try {
     await syncHostReady;
     if (!(await sharedVaults().finish(opening))) {
+      // The retry below will build the bridge; don't resolve an open still waiting with null.
+      keepPending = true;
       if (sharedRetry) clearTimeout(sharedRetry);
       sharedRetry = setTimeout(() => {
         if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
@@ -1136,7 +1139,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     }
     await startLiveBridgeFor(binding, setup, host, store);
   } finally {
-    finishBridge(vaultPath === opening ? liveBridge : null);
+    if (!keepPending) finishBridge(vaultPath === opening ? liveBridge : null);
   }
 }
 

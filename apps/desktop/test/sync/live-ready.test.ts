@@ -70,24 +70,57 @@ describe("#itkqkghg: the live bridge setup gate", () => {
     expect(opened).toBe(false);
   });
 
-  it("sync.live.open stops waiting for a setup that never settles and reports not_ready", async () => {
+  it("sync.live.open stops waiting for a setup that never settles, logs and reports live_bridge_wait_timeout", async () => {
     vi.useFakeTimers();
     try {
+      const logs: string[] = [];
       const handlers = createC3Handlers({
         setup: { state: async () => ({}) } as never,
         publish: () => undefined,
         live: () => null,
         liveReady: () => new Promise(() => undefined),
+        liveLog: (code) => logs.push(code),
         liveFileId: async () => "f",
         liveReadOnly: () => false,
         liveEnabled: () => true,
       });
       const opening = handlers["sync.live.open"]!({ path: "N.md" });
-      const expectation = expect(opening).rejects.toMatchObject({ code: "not_ready" });
+      const expectation = expect(opening).rejects.toMatchObject({ code: "live_bridge_wait_timeout" });
       await vi.advanceTimersByTimeAsync(LIVE_BRIDGE_WAIT_MS);
       await expectation;
+      expect(logs).toContain("live_bridge_wait_timeout");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sync.live.open refuses an old vault's bridge even when it is already there", async () => {
+    let opened = false;
+    const bridge = {
+      vaultId: "vault-a",
+      open: async () => {
+        opened = true;
+        return { sessionId: "s", role: "seed" as const };
+      },
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      outsideWrite: async () => undefined,
+      end: async () => undefined,
+      closeAll: async () => undefined,
+      moved: () => [],
+    };
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => bridge,
+      host: () => ({ bindingFor: async () => ({ vaultId: "vault-b" }) }) as never,
+      currentRoot: () => "/vault-b",
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => true,
+    });
+    await expect(handlers["sync.live.open"]!({ path: "N.md" })).rejects.toMatchObject({ code: "not_ready" });
+    expect(opened).toBe(false);
   });
 });

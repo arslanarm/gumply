@@ -17,13 +17,14 @@ import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 
 /** #itkqkghg: how long `sync.live.open` waits for the open vault's live bridge setup. */
 export const LIVE_BRIDGE_WAIT_MS = 30_000;
+const LIVE_BRIDGE_TIMEOUT = Symbol("live_bridge_wait_timeout");
 
-function bounded<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+function bounded<T>(promise: Promise<T>, ms: number): Promise<T | typeof LIVE_BRIDGE_TIMEOUT> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), ms);
+    new Promise<typeof LIVE_BRIDGE_TIMEOUT>((resolve) => {
+      timer = setTimeout(() => resolve(LIVE_BRIDGE_TIMEOUT), ms);
       timer.unref?.();
     }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
@@ -93,8 +94,16 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
       // #itkqkghg: a page opened right after the vault is linked can reach this before main's live
       // bridge is built; wait for that setup (bounded) rather than failing the open as not_ready.
-      const ready = deps.liveReady?.().catch(() => null);
-      const live = deps.live?.() ?? (ready ? await bounded(ready, LIVE_BRIDGE_WAIT_MS) : null);
+      let live = deps.live?.() ?? null;
+      if (!live && deps.liveReady) {
+        const ready = deps.liveReady().catch(() => null);
+        const waited = await bounded(ready, LIVE_BRIDGE_WAIT_MS);
+        if (waited === LIVE_BRIDGE_TIMEOUT) {
+          deps.liveLog?.("live_bridge_wait_timeout");
+          throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
+        }
+        live = waited;
+      }
       if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
       // #itkqkghg: the vault may have switched while the bridge was being set up; never hand a
       // page of the current vault another vault's bridge.
