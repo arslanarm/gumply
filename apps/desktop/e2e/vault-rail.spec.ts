@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { removeScratch, stopProcess } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 
 /** #5iyfksze: the desktop vault rail switches vaults by click and from the palette, and removes one. */
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,9 +37,16 @@ function isolatedEnv(scratch: string): Record<string, string> {
   return { ...base, ...dirs };
 }
 
+let scratch: string | null = null;
+// After the test, so a failed run keeps its tree with KEEP_USERDATA_ON_FAILURE.
+test.afterEach(({}, testInfo) => {
+  if (scratch) removeScratch(scratch, testInfo);
+  scratch = null;
+});
+
 test('switches vaults by rail click and the command palette, and removes one without deleting it', async () => {
   test.setTimeout(180_000);
-  const scratch = mkdtempSync(join(tmpdir(), 'gumply-vault-rail-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-vault-rail-'));
   const vaultA = join(scratch, 'vault-a');
   const vaultB = join(scratch, 'vault-b');
   const userData = join(scratch, 'user-data');
@@ -143,6 +150,5 @@ test('switches vaults by rail click and the command palette, and removes one wit
     await expect(window.getByTestId('vault-rail')).toBeVisible();
   } finally {
     await stopProcess(app.process());
-    removeScratch(scratch);
   }
 });

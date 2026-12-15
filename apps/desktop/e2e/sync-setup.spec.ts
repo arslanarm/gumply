@@ -1,11 +1,11 @@
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 /**
  * C3: first-device setup in the real desktop app, against a real sync API
  * (PGlite) and the issuer double. Run only via `npm run desktop:test` and only
  * when TRIAL_RUNNING is absent.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
@@ -42,7 +42,7 @@ let accountId = "";
 let syncApiUrl = "";
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-setup-e2e-"));
+  scratch = mkdtempSync(join(scratchRoot, "gumply-sync-setup-e2e-"));
   vault = join(scratch, "vault");
   userData = join(scratch, "user-data");
   mkdirSync(userData, { recursive: true });
@@ -54,7 +54,7 @@ test.beforeEach(async () => {
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   await app?.close().catch(() => undefined);
   app = null;
   while (others.length > 0) await others.pop()!.close().catch(() => undefined);
@@ -62,7 +62,7 @@ test.afterEach(async () => {
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name = ""): Record<string, string> {

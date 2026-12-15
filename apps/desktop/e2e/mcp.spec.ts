@@ -1,13 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 import { mcpLaunchCommand, userNamespacesWork } from '../src/mcp-mode.js';
 
 /**
@@ -29,12 +29,12 @@ let scratch: string;
 let vault: string;
 
 test.beforeEach(() => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-desktop-mcp-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-desktop-mcp-'));
   vault = join(scratch, 'vault');
   mkdirSync(vault);
   writeFileSync(join(vault, 'Plan.md'), '# Plan\n\nShip the export.\n');
 });
-test.afterEach(() => removeScratch(scratch));
+test.afterEach(({}, testInfo) => removeScratch(scratch, testInfo));
 
 /** A scratch HOME and XDG dirs, the private bus, and no session variables (P11). */
 function isolatedEnv(): Record<string, string> {
