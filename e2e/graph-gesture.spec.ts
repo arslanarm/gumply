@@ -115,10 +115,12 @@ async function openCounted(page: Page) {
     } as typeof proto.drawImage;
     // #kcb98rkf: a slow frame made deterministic, without throttling the whole CPU (which also
     // stretched the test's own inputs past the idle delay). Spins inside the graph's own node
-    // drawing, before GraphCanvas's onRenderFramePost re-arms the idle wait.
+    // drawing of the first frame after a camera input, before GraphCanvas's onRenderFramePost
+    // re-arms the idle wait. Waiting for an input keeps a stray repaint before the wheel from
+    // consuming the seam.
     const arc = proto.arc;
     proto.arc = function (this: CanvasRenderingContext2D, x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean) {
-      if (mainCanvas !== null && this.canvas === mainCanvas && w.__slowPending) {
+      if (mainCanvas !== null && this.canvas === mainCanvas && w.__slowPending && w.__inputs.length > 0) {
         w.__slowPending = false;
         const until = performance.now() + w.__slowMs;
         while (performance.now() < until) {
@@ -140,6 +142,7 @@ async function openCounted(page: Page) {
   }, NOTES * 2);
   const lines = () => page.evaluate(() => (window as unknown as CountState).__lines);
   const frames = () => page.evaluate(() => (window as unknown as CountState).__frames.slice());
+  const inputs = () => page.evaluate(() => (window as unknown as CountState).__inputs.slice());
   const slowFrame = (ms: number) => page.evaluate((duration) => {
     const w = window as unknown as CountState;
     w.__slowMs = duration;
@@ -179,7 +182,7 @@ async function openCounted(page: Page) {
     test.skip(rested, note);
     return count;
   };
-  return { canvas, lines, frames, slowFrame, reset, linesMidGesture };
+  return { canvas, lines, frames, inputs, slowFrame, reset, linesMidGesture };
 }
 
 /** A burst of wheel steps, each closer than the idle delay to the last: no frame may draw a link. */
@@ -221,13 +224,14 @@ test('frames slower than the idle delay still draw no link until the camera rest
   // drew every link. It now starts over at the end of each frame while the camera moves.
   // #kcb98rkf: the slow frame is made with a seam (only the graph's node drawing spins, past the
   // idle delay), not with CPU throttling, which also stretched the test's own wheel inputs past it.
+  // One wheel step is enough for the B-fix's claim: the idle wait must restart at the frame's end.
   test.setTimeout(600_000);
   await vault.reset();
   await writeBigVault(request);
   const context = await browser.newContext({ baseURL: BASE_URL, deviceScaleFactor: 2, viewport: { width: 1280, height: 800 } });
   try {
     const page = await context.newPage();
-    const { canvas, lines, frames, slowFrame, reset } = await openCounted(page);
+    const { canvas, lines, frames, inputs, slowFrame, reset } = await openCounted(page);
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForTimeout(1_500);
@@ -240,6 +244,11 @@ test('frames slower than the idle delay still draw no link until the camera rest
     const slowIndex = painted.findIndex((frame) => frame.end - frame.start > IDLE_MS);
     expect(slowIndex).toBeGreaterThanOrEqual(0);
     const slow = painted[slowIndex]!;
+    // The seam must have slowed a frame painted after the wheel input, not a stray repaint before
+    // it: the B-fix's timer has to be running when the slow frame starts (same timebase).
+    const inputTimes = await inputs();
+    expect(inputTimes.length).toBeGreaterThan(0);
+    expect(slow.start).toBeGreaterThanOrEqual(inputTimes[0]!);
     // The slow frame itself draws no link...
     expect(slow.linkAt).toBeNull();
     // ...and the links stay hidden until the idle delay has passed since that frame ended. With
