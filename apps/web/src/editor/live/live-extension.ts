@@ -358,7 +358,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let roomCame: () => void = () => undefined;
       // Set below: #5tuxvscu retries a failed open or a room that ended on ready/edit/focus.
       let armRetry: (allowTouch?: boolean) => void = () => undefined;
-      let refreshAfterEnded: () => void = () => undefined;
       let readyOff: (() => void) | null = null;
       let readyPending = false;
       /** The last unavailable reason shown for this page; a retry failing the same way stays quiet. */
@@ -728,7 +727,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           // #vg7dsqx9 / #icrzufn7: a full room refuses the join again; never loop reopen on it.
           const roomFull = event.reason === "refused" && event.code === "live_session_full";
-          if (ended && !sessionEnded && !roomFull) refreshAfterEnded();
+          // Before any reopen, reopen() checks the latest saved state (needsRefresh).
+          if (ended && !sessionEnded && !roomFull) armRetry(true);
         }
       };
 
@@ -950,32 +950,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           editorFocusOff = fire;
           editor.on("focus", fire);
         }
-      };
-
-      refreshAfterEnded = () => {
-        if (disposed || sessionEnded) return;
-        // Hold autosave while the host loads the latest saved page, so a key typed in this short
-        // window cannot save over A's end commit and conflict.
-        options.onWaiting?.(true);
-        void (async () => {
-          let fresh = true;
-          try {
-            fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
-          } finally {
-            if (!disposed) options.onWaiting?.(false);
-          }
-          if (disposed || sessionEnded) return;
-          liveLog(`live_ended_refresh:${fresh ? "ok" : "wait"}`);
-          if (fresh) {
-            // Keep needsRefresh: before any later reopen, check disk again (A's end commit may
-            // still be on its way when this first check ran).
-            armRetry(true);
-          } else {
-            // A reload/remount is pending (this editor goes away), or the refresh failed; if this
-            // editor stays, only ready may retry (the next reopen re-checks the disk first).
-            armRetry(false);
-          }
-        })();
       };
 
       const startLive = async (): Promise<StartOutcome> => {

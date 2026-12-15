@@ -2242,7 +2242,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         // B's save ran from A's disk version: B's text saved, A's tag kept, no conflict copy.
         expect(disk).toEqual({ tags: ["new"], body: "Alpha typed" });
         expect(shown).toEqual({ tags: ["new"], body: "Alpha typed" });
-        expect(refreshCalls).toBeGreaterThanOrEqual(2);
+        expect(refreshCalls).toBeGreaterThanOrEqual(1);
         expect(conflicts).toBe(0);
         // The reopened room seeded the fresh state (the second open saw the new property), and
         // the page's document is not the stale copy.
