@@ -2017,6 +2017,66 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
+    it("#icrzufn7: several edits while offline make one retry, and a same-error failure stays quiet", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const unavailable: unknown[] = [];
+      const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
+      window.addEventListener("gumply:live-unavailable", onUnavailable);
+      const page = retryingPage("Alpha", [{ error: "offline" }, { error: "offline" }, { sessionId: "s3", role: "seed" }]);
+      try {
+        await settle();
+        expect(unavailable).toEqual([{ pageId: "r" }]);
+        // The first edit retries; later edits and a focus while still offline wait for ready.
+        typeAtEnd(page.editor, " one");
+        await settle();
+        await settle();
+        typeAtEnd(page.editor, " two");
+        await settle();
+        typeAtEnd(page.editor, " three");
+        await settle();
+        window.dispatchEvent(new window.Event("focus"));
+        await settle();
+        expect(page.opens).toHaveLength(2);
+        expect(page.order).toEqual(["open", "flush", "open"]);
+        expect(unavailable).toEqual([{ pageId: "r" }]);
+        // Main's ready still retries and joins.
+        page.ready();
+        await settle();
+        await settle();
+        expect(page.opens).toHaveLength(3);
+        expect(page.order).toEqual(["open", "flush", "open", "flush", "open"]);
+        expect(readMarkdown(page.editor)).toBe("Alpha one two three");
+      } finally {
+        window.removeEventListener("gumply:live-unavailable", onUnavailable);
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("#icrzufn7: not_live retries only on ready; an edit or focus neither flushes nor opens", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = retryingPage("Alpha", [{ error: "not_live" }, { sessionId: "s2", role: "seed" }]);
+      try {
+        await settle();
+        expect(page.opens).toHaveLength(1);
+        typeAtEnd(page.editor, " typed");
+        window.dispatchEvent(new window.Event("focus"));
+        await settle();
+        expect(page.opens).toHaveLength(1);
+        expect(page.order).toEqual(["open"]);
+        expect(page.listening()).toBe(1);
+        page.ready();
+        await settle();
+        await settle();
+        expect(page.opens).toHaveLength(2);
+        expect(page.order).toEqual(["open", "flush", "open"]);
+        expect(readMarkdown(page.editor)).toBe("Alpha typed");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
     it("#icrzufn7: a failed retry logs its outcome and waits for another trigger", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const page = retryingPage("Alpha", [{ error: "offline" }, { error: "offline" }, { sessionId: "s3", role: "seed" }]);

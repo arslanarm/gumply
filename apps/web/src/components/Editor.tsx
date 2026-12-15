@@ -997,6 +997,11 @@ export function Editor({
         enabled: !readOnly,
         currentPageId: () => pageIdRef.current,
         onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
+        // #icrzufn7: a reopen lands this page's own pending saves, not every open page's.
+        flushSaves: async () => {
+          await autosave.flush();
+          return !autosave.hasFailed();
+        },
         onReadOnly: (isReadOnly) => { readMemberRef.current = isReadOnly ? page.id : null; },
         onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;

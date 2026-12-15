@@ -346,7 +346,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       // Set below, where the wait for the room begins.
       let roomCame: () => void = () => undefined;
       // Set below: #5tuxvscu retries a failed open or a room that ended on ready/edit/focus.
-      let armRetry: () => void = () => undefined;
+      let armRetry: (allowTouch?: boolean) => void = () => undefined;
+      /** The last unavailable reason shown for this page; a retry failing the same way stays quiet. */
+      let shownUnavailable: string | null = null;
       /**
        * What was typed while waiting: the page's text then and now, and the editor's document then
        * and now.
@@ -442,6 +444,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           detail: { pageId: pageIdNow(), ...snapshot },
         }));
       };
+      const showUnavailable = (code: string) => {
+        if (code === "not_live" || shownUnavailable === code) return;
+        shownUnavailable = code;
+        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
+      };
+      const clearUnavailable = () => { shownUnavailable = null; };
       const emitPresence = () => {
         const list = [...peers.values()];
         rememberPeers(pageIdNow(), list);
@@ -694,10 +702,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             emitPresence();
           }
           // #k45ep9f4: the rejoin after a lost connection was refused: a normal page that says so.
-          if (event.reason === "refused") {
-            window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
-          }
-          if (ended && !sessionEnded) armRetry();
+          if (event.reason === "refused") showUnavailable("refused");
+          if (ended && !sessionEnded) armRetry(true);
         }
       };
 
@@ -745,7 +751,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (opened || opening) void bridge.close(options.path, leftReport());
         opened = false;
         emitPresence();
-        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
+        showUnavailable("wait_timeout");
       };
       // Any wait for the room ends here: a lost join, a slow round, no answer at all. #n44wbb6y: the
       // code says which stage it stopped at (the open still pending, or joined with no room state).
@@ -780,6 +786,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let focusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
+      type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
         readyOff?.();
@@ -794,7 +801,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (disposed || retrying || sessionEnded) return;
         retrying = true;
         disarmRetry();
-        let outcome: "live" | "retry" | "done" = "done";
+        let outcome: StartOutcome = "done";
         try {
           // An edit-triggered retry fires inside TipTap's update event: let the Editor's own
           // onUpdate queue its read first, so the flush below includes the key just typed.
@@ -806,7 +813,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (disposed) outcome = "done";
           else if (!saved) {
             liveLog("live_reopen_unsaved");
-            outcome = "retry";
+            outcome = "retry-ready";
           } else {
             liveLog("live_reopen");
             opened = false;
@@ -822,24 +829,31 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         } finally {
           retrying = false;
         }
-        if (outcome === "retry" && !disposed) armRetry();
+        // A failed retry waits for main's ready; only the first failure after opening/ending
+        // allows an edit/focus retry (armed by the initial start/ended paths below).
+        if (!disposed && (outcome === "retry" || outcome === "retry-ready")) armRetry(false);
       };
-      armRetry = () => {
+      armRetry = (allowTouch = true) => {
         if (disposed || sessionEnded || retryArmed || retrying) return;
         retryArmed = true;
         const fire = () => {
           if (!retryArmed) return;
           void reopen();
         };
+        // Main's ready event always retries a connection/start-up failure. Edit/focus retries are
+        // allowed only once per arming (and never for not_live: live editing off is a normal
+        // state, not a slow start-up); a retry that fails the same way waits for ready again.
         readyOff = bridge.onReady?.(fire) ?? null;
-        editorReadyOff = fire;
-        editor.on("update", fire);
-        editor.on("focus", fire);
-        focusOff = fire;
-        window.addEventListener("focus", fire);
+        if (allowTouch) {
+          editorReadyOff = fire;
+          editor.on("update", fire);
+          editor.on("focus", fire);
+          focusOff = fire;
+          window.addEventListener("focus", fire);
+        }
       };
 
-      const startLive = async (): Promise<"live" | "retry" | "done"> => {
+      const startLive = async (): Promise<StartOutcome> => {
         const isRetry = retrying;
         try {
           // Only a bound (synced) vault can be live. Unsynchronized pages stay
@@ -913,10 +927,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // No connection (or any other failure to open): the page is a normal one and says
             // live editing is unavailable. Only `not_live` (live editing off / page not synced)
             // stays a quiet normal page.
-            if (result.error !== "not_live" && !disposed && !sessionEnded) {
-              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
-            }
-            return REOPEN_ON_READY.has(result.error) && !disposed && !sessionEnded ? "retry" : "done";
+            if (!disposed && !sessionEnded) showUnavailable(result.error);
+            if (!REOPEN_ON_READY.has(result.error) || disposed || sessionEnded) return "done";
+            return result.error === "not_live" ? "retry-ready" : "retry";
           }
           if (disposed || sessionEnded) {
             // The editor closed, or gave up waiting, while open was in flight: release the session.
@@ -955,6 +968,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
+          clearUnavailable();
           emitPageState();
           if (isRetry) liveLog("live_reopen_ok");
           return "live";
@@ -967,7 +981,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
       };
       beginWait();
-      void startLive().then((outcome) => { if (outcome === "retry") armRetry(); });
+      void startLive().then((outcome) => {
+        if (outcome === "retry") armRetry(true);
+        else if (outcome === "retry-ready") armRetry(false);
+      });
 
       const cleanup = () => {
         disposed = true;
