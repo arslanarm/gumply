@@ -201,6 +201,12 @@ export interface LiveExtensionOptions {
   onReadOnly?: (readOnly: boolean) => void;
   /** #5tuxvscu: lands the pending saves before a page opens again; false when one failed. */
   flushSaves?: () => Promise<boolean>;
+  /**
+   * #89eck9ze: after a room ended, ask the host for the latest saved page before reopening.
+   * True when the page now holds the latest saved state; false when a reload/refresh is pending
+   * or failed (do not reopen from the stale live doc).
+   */
+  refreshBeforeReopen?: () => Promise<boolean>;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -702,6 +708,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             sessionId = null;
             expectedSession = null;
             joined = false;
+            needsRefresh = true;
             state();
             emitPageState();
           } else {
@@ -810,6 +817,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let retryArmed = false;
       let retrying = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      /** Set when a room ends: the next reopen must load the latest saved state first. */
+      let needsRefresh = false;
       let openAttempts = 0;
       let lastAttemptAt = -Infinity;
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
@@ -858,16 +867,33 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             liveLog("live_reopen_unsaved");
             outcome = "retry-ready";
           } else {
-            liveLog("live_reopen");
-            opened = false;
-            joined = false;
-            sessionId = null;
-            expectedSession = null;
-            active = false;
-            if (doc || awareness) unbind();
-            if (!readOnly && wasEditable) editor.setEditable(true);
-            beginWait();
-            outcome = await startLive();
+            // #89eck9ze: after a room ended, never reopen a new room from the stale live doc;
+            // the host first brings in the latest saved state (disk/round). A pending reload
+            // destroys this editor; a failed refresh waits for main's ready.
+            let fresh = true;
+            if (needsRefresh) {
+              fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
+              if (disposed || sessionEnded) {
+                fresh = false;
+                outcome = "done";
+              }
+            }
+            if (fresh) {
+              needsRefresh = false;
+              liveLog("live_reopen");
+              opened = false;
+              joined = false;
+              sessionId = null;
+              expectedSession = null;
+              active = false;
+              if (doc || awareness) unbind();
+              if (!readOnly && wasEditable) editor.setEditable(true);
+              beginWait();
+              outcome = await startLive();
+            } else if (!disposed && !sessionEnded) {
+              liveLog("live_reopen_wait_refresh");
+              outcome = "retry-ready";
+            }
           }
         } finally {
           retrying = false;
@@ -1043,6 +1069,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
+          needsRefresh = false;
           openAttempts = 0;
           lastAttemptAt = -Infinity;
           clearUnavailable();
