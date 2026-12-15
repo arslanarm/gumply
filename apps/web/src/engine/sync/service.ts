@@ -783,7 +783,10 @@ export class BrowserSyncService {
           this.liveGate.wait().then(() => true),
           new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 30_000); }),
         ]).finally(() => { if (timer) clearTimeout(timer); });
-        if (!finished) throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
+        if (!finished) {
+          console.info("[gumply live] live_bridge_wait_timeout");
+          throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
+        }
       }
       // Off (kill switch), not synced, or not started: the page stays a normal page.
       if (!this.live) throw Object.assign(new Error("not_live"), { code: "not_live" });

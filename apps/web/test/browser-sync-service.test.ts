@@ -789,6 +789,30 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     expect(currentBinding).not.toHaveBeenCalled();
   });
 
+  it("#dvshm8de: a live bridge wait timeout is logged in the service and bounded at 30 s", async () => {
+    const parts = await fixture();
+    fakeTimers();
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    let finishBinding!: (binding: Binding | null) => void;
+    const binding = new Promise<Binding | null>((resolve) => { finishBinding = resolve; });
+    const sync = service(parts, { currentBinding: () => binding, runRound: rounds().runRound });
+    const starting = sync.start();
+    let failure: unknown = null;
+    const opening = sync.command("sync.live.open", { path: "Page.md" }).catch((error: unknown) => {
+      failure = error;
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(failure).toBeNull();
+    expect(info).not.toHaveBeenCalledWith("[gumply live] live_bridge_wait_timeout");
+    await vi.advanceTimersByTimeAsync(1);
+    await opening;
+    expect(failure).toMatchObject({ code: "live_bridge_wait_timeout" });
+    expect(info).toHaveBeenCalledWith("[gumply live] live_bridge_wait_timeout");
+    finishBinding(null);
+    await starting;
+    info.mockRestore();
+  });
+
   it("#rwxt36fx: a new start hands an open waiting on the previous start over to the new one", async () => {
     const parts = await fixture();
     let finishFirst!: (binding: Binding | null) => void;
