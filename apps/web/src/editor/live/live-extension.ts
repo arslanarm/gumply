@@ -801,13 +801,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let focusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
+      let readyPending = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let retryTimes: number[] = [];
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
-        readyOff?.();
-        readyOff = null;
         if (editorReadyOff) editor.off("update", editorReadyOff);
         if (editorReadyOff) editor.off("focus", editorReadyOff);
         editorReadyOff = null;
@@ -868,7 +867,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         // A failed retry waits for main's ready; only the first failure after opening/ending
         // allows an edit/focus retry (armed by the initial start/ended paths below).
-        if (!disposed && (outcome === "retry" || outcome === "retry-ready")) armRetry(false);
+        if (!disposed && (outcome === "retry" || outcome === "retry-ready")) {
+          armRetry(false);
+          if (readyPending) { readyPending = false; requestRetry(); }
+        } else if (outcome === "live") {
+          readyPending = false;
+        }
       };
       armRetry = (allowTouch = true) => {
         if (disposed || sessionEnded || retryArmed || retrying) return;
@@ -877,10 +881,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (!retryArmed) return;
           requestRetry();
         };
-        // Main's ready event always retries a connection/start-up failure. Edit/focus retries are
-        // allowed only once per arming (and never for not_live: live editing off is a normal
-        // state, not a slow start-up); a retry that fails the same way waits for ready again.
-        readyOff = bridge.onReady?.(fire) ?? null;
+        // Main's ready event is listened to for the page's whole life (so one arriving during an
+        // in-flight retry is not lost); edit/focus retries are allowed only once per arming (and
+        // never for not_live: live editing off is a normal state, not a slow start-up).
         if (allowTouch) {
           editorReadyOff = fire;
           editor.on("update", fire);
@@ -889,6 +892,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           window.addEventListener("focus", fire);
         }
       };
+      readyOff = bridge.onReady?.(() => {
+        if (disposed) return;
+        if (retrying) { readyPending = true; return; }
+        if (retryArmed) requestRetry();
+      }) ?? null;
 
       const startLive = async (): Promise<StartOutcome> => {
         const isRetry = retrying;
@@ -1030,6 +1038,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const cleanup = () => {
         disposed = true;
         disarmRetry();
+        readyOff?.();
+        readyOff = null;
         const instances = liveMaps.get(options.path);
         instances?.delete(liveMap);
         if (instances && instances.size === 0) liveMaps.delete(options.path);
