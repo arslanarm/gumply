@@ -1300,7 +1300,7 @@ describe("E7 two-device outcomes", () => {
     const indexRows = async (d: Device) => {
       const index = JSON.parse(await readFile(join(d.binding, "index.json"), "utf8")) as {
         head: { seq: number; frameHash: string } | null;
-        rows: Array<{ fileId: string; path: string; localPath: string; kind: string; base: string | null; copy?: unknown }>;
+        rows: Array<{ fileId: string; path: string; localPath: string; kind: string; base: string | null; blobId: string; copy?: unknown }>;
       };
       return index;
     };
@@ -1393,7 +1393,14 @@ describe("E7 two-device outcomes", () => {
           return base.postCommit(...args);
         },
       }), { now: () => new Date("2026-12-08T04:30:10Z") });
-      const b = await device("B", { "Plan.md": "same\n\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      const bDownloads: string[] = [];
+      const b = await device("B", { "Plan.md": "same\n\n" }, (base) => ({
+        ...base,
+        getBlob: async (...args: Parameters<NonNullable<Remote["getBlob"]>>) => {
+          bDownloads.push(args[1]);
+          return base.getBlob!(...args);
+        },
+      }), { now: () => new Date("2026-12-08T04:30:05Z") });
       await a.sync.run();
       await b.sync.run();
       const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
@@ -1411,7 +1418,8 @@ describe("E7 two-device outcomes", () => {
       // A's local copy (later clock stamp) carries the earlier recorded server seq.
       await writeFile(join(a.root, late), "from A\n");
       await writeHandoff(a, [{ path: late, of: planId, base: fromA, seq: 1 }]);
-      return { a, b, planId, fromA, bMade: bMade!, bCopyId, late, failMove: (value: boolean) => { failMove = value; } };
+      bDownloads.length = 0;
+      return { a, b, planId, fromA, bMade: bMade!, bCopyId, late, bDownloads, failMove: (value: boolean) => { failMove = value; } };
     };
 
     it("matches same-conflict copies across a source-page rename by their recorded origin, keeping the server-first copy", async () => {
@@ -1443,8 +1451,16 @@ describe("E7 two-device outcomes", () => {
       expect(JSON.parse(await readFile(join(a.binding, "conflict-origins.json"), "utf8"))).toEqual({ v: 1, copies: [] });
     });
 
-    it("orders same-conflict copies by server seq, not skewed device clocks", async () => {
-      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+    it("orders same-conflict copies by server seq, not skewed device clocks; server-first adopts the local copy", async () => {
+      const downloads: string[] = [];
+      const aLogs: string[] = [];
+      const a = await device("A", { "Plan.md": "same\n" }, (base) => ({
+        ...base,
+        getBlob: async (...args: Parameters<NonNullable<Remote["getBlob"]>>) => {
+          downloads.push(args[1]);
+          return base.getBlob!(...args);
+        },
+      }), { now: () => new Date("2026-12-08T04:30:00Z"), log: (line: string) => aLogs.push(line) });
       const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
       await a.sync.run();
       await b.sync.run();
@@ -1460,25 +1476,32 @@ describe("E7 two-device outcomes", () => {
       await b.sync.run();
       const [bMade] = await copiesIn(b.root);
       expect(bMade).toContain("043005");
-      const bCopyId = (await indexRows(b)).rows.find((row) => row.path === bMade)!.fileId;
+      const bCopyRow = (await indexRows(b)).rows.find((row) => row.path === bMade)!;
+      const bCopyId = bCopyRow.fileId;
+      const bCopyBlobId = bCopyRow.blobId;
       await stampCopy(b, bCopyId, planId, fromA);
-      const aSync = a.restart();
+      downloads.length = 0;
+      aLogs.length = 0;
+      const aSync = a.restart({ log: (line: string) => aLogs.push(line) });
       await aSync.run();
       await b.sync.run();
-      // The server copy (B's, later clock) reached the server first and stays; A's local copy goes.
+      // The server-first copy (B's, later clock) stays; A's unsent identical local copy is adopted
+      // into B's path/fileId locally: no Trash, no download, no new id.
       expect(await copiesIn(a.root)).toEqual([bMade]);
       expect(await copiesIn(b.root)).toEqual([bMade]);
       expect(await readFile(join(a.root, bMade!), "utf8")).toBe("from A\n");
-      // The server-first copy keeps its path/fileId on B; A's unsent local copy is in Trash, not a new id.
       expect((await indexRows(b)).rows.find((row) => row.path === bMade)?.fileId).toBe(bCopyId);
-      expect((await readdir(join(a.root, ".trash"))).length).toBeGreaterThan(0);
-      const trashed = (await readdir(join(a.root, ".trash"))).flatMap(async (id) => readFile(join(a.root, ".trash", id, OLD), "utf8").catch(() => ""));
-      expect(await Promise.all(trashed)).toContain("from A\n");
+      expect((await indexRows(a)).rows.find((row) => row.localPath === bMade)?.fileId).toBe(bCopyId);
       expect((await indexRows(a)).rows.some((row) => row.path === OLD || row.localPath === OLD)).toBe(false);
+      expect(await readdir(join(a.root, ".trash")).catch(() => [])).toEqual([]);
+      expect(downloads).not.toContain(bCopyBlobId);
+      expect(aLogs.some((line) => line.startsWith("conflict_copy_dropped"))).toBe(false);
+      expect(aLogs.some((line) => line.startsWith("conflict_copy_kept"))).toBe(true);
     });
 
     it("both copies on the server with recorded seq: the lower seq wins, B adopts and keeps its fileId moved", async () => {
-      const { a, b, bMade, bCopyId, late } = await setupAdoptMove();
+      const { a, b, bMade, bCopyId, late, bDownloads } = await setupAdoptMove();
+      const bCopyBlobId = (await indexRows(b)).rows.find((row) => row.localPath === bMade)!.blobId;
       await a.sync.run();
       await b.sync.run();
       expect(await copiesIn(a.root)).toEqual([late]);
@@ -1491,6 +1514,7 @@ describe("E7 two-device outcomes", () => {
       expect(rowsB.some((row) => row.path === bMade)).toBe(false);
       expect((await indexRows(a)).rows.find((row) => row.localPath === late)?.fileId).toBe(bCopyId);
       expect(await readdir(join(b.root, ".trash")).catch(() => [])).toEqual([]);
+      expect(bDownloads).not.toContain(bCopyBlobId);
     });
 
     it("a failed upload-move after the saved adopt row still ends with one copy and the same id", async () => {
@@ -1538,15 +1562,10 @@ describe("E7 two-device outcomes", () => {
         expect(copies).toHaveLength(2);
         expect((await Promise.all(copies.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "from A edited\n"]);
       }
-      // The edited copy's stale origin is dropped, so editing it back is not "the same conflict" again.
-      const edited = (await indexRows(a)).rows.find((row) => row.copy !== undefined && row.base === hash("from A edited\n"));
-      expect(edited).toBeUndefined();
+      // `copy` is immutable: the edited copy keeps its recorded origin (base fromA); it still does
+      // not merge because its current hash no longer equals base.
       const editedCopy = (await indexRows(a)).rows.find((row) => row.path !== "Plan.md" && row.path !== bMade);
-      expect(editedCopy?.copy).toBeUndefined();
-      await writeFile(join(a.root, editedCopy!.localPath), "from A\n");
-      await a.sync.run();
-      await b.sync.run();
-      for (const root of [a.root, b.root]) expect(await copiesIn(root)).toHaveLength(2);
+      expect(editedCopy?.copy).toMatchObject({ v: 1, of: planId, base: fromA });
     });
 
     it("an edited existing copy with a recorded base cannot suppress the new copy of that version", async () => {

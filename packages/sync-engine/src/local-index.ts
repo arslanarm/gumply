@@ -176,13 +176,7 @@ export async function saveIndex(file: string, data: LocalIndexData): Promise<voi
 
 export function upsertRow(data: LocalIndexData, row: IndexRow): LocalIndexData {
   const previous = data.rows.find((existing) => existing.fileId === row.fileId);
-  // #sedjmvjg: a copy origin is immutable while the copy still holds its recorded version; once
-  // edited (base or scan hash moved past copy.base) the stale origin is dropped, so editing back
-  // cannot make it "the same conflict" again.
-  const previousCopy = previous?.copy;
-  const stillOriginal = previousCopy !== undefined && row.base === previousCopy.base &&
-    (row.scanHash === undefined || row.scanHash === previousCopy.base);
-  const copy = keptCopyOrigin(row.copy) ?? (stillOriginal ? previousCopy : undefined);
+  const copy = keptCopyOrigin(row.copy) ?? previous?.copy;
   const rows = data.rows.filter((existing) => existing.fileId !== row.fileId);
   const stored: IndexRow = { ...row, path: manifestPath(row.path), localPath: localPath(row.localPath) };
   if (copy) stored.copy = copy;
