@@ -167,7 +167,7 @@ export interface LiveSessionsDeps {
   onAwareness?: (info: { device: string; deviceName: string; update: Uint8Array }) => void;
   /** The room ended with a commit seq (another device, or after our own `end`). */
   /** `refused`: a rejoin was refused for good; the page can't be live now (#k45ep9f4). */
-  onEnded?: (seq: number, reason?: "refused") => void;
+  onEnded?: (seq: number, reason?: "refused", code?: string) => void;
 }
 
 export interface LiveSession {
@@ -868,14 +868,16 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const header = message.header as { id?: string; error?: string; type?: unknown; status?: unknown };
         // A join refused for good (4xx): the room is gone, or this device may no longer join it.
         const refused = header.type === LIVE_JOIN && typeof header.status === "number" && header.status < 500;
+        const code = logCode(header.error, "unknown");
         if (header.id === joinId && !startSettled) {
-          rejectStart?.(new Error(`live join failed: ${header.error ?? "unknown"}`));
+          // #sy2rben6: a refused join keeps its code on the error, so the page names it (`live_refused:<code>`).
+          rejectStart?.(Object.assign(new Error(`live join failed: ${header.error ?? "unknown"}`), { code }));
         } else if (header.id === joinId && refused) {
           // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile), or this device may
           // no longer join it. Staying "live" would send into nothing: end the page like any ended
           // room, which saves what is in it and syncs it. A server error (5xx) leaves it to the next try.
-          deps.log?.(`live_rejoin_refused:${logCode(header.error, "unknown")}`);
-          deps.onEnded?.(0, "refused");
+          deps.log?.(`live_refused:${code}`);
+          deps.onEnded?.(0, "refused", code);
         } else {
           deps.log?.(`live_error:${logCode(header.error, "unknown")}`);
         }

@@ -80,6 +80,8 @@ export interface BrowserAccountState {
   deviceId?: string;
   deviceName?: string;
   vaultId?: string;
+  /** This account's role on the bound vault (#sy2rben6). */
+  role?: Binding["role"];
   vaultName?: string;
   heldBack?: BrowserHeldBack;
   state?: BrowserSyncState["state"];
@@ -379,7 +381,14 @@ export class BrowserSyncService {
     const account = await this.accountState();
     const vaultName = bound ? await readLocalVaultName(ROOT) : null;
     const vaultId = bound && (this.binding || account.phase === "ready") ? { vaultId: bound.vaultId } : {};
-    return { ...account, ...vaultId, ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
+    const role = this.role ?? bound?.role;
+    return {
+      ...account,
+      ...vaultId,
+      ...(role === "owner" || role === "edit" || role === "read" ? { role } : {}),
+      ...(vaultName ? { vaultName } : {}),
+      ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}),
+    };
   }
 
   private socketEvent(event: unknown): void {

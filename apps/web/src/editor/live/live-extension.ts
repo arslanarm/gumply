@@ -792,7 +792,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
             // #n44wbb6y: a code only (§1.3), so a report says why the page isn't live.
-            liveLog(`live_open_failed:${result.error}`);
+            // #sy2rben6: a server refusal is named `live_refused:<code>`; anything else is an open failure.
+            const refused = result.error === "vault_not_found" || result.error === "session_not_found" || result.error === "bad_live_message" || result.error === "not_member" || result.error === "vault_role_required";
+            liveLog(`${refused ? "live_refused" : "live_open_failed"}:${result.error}`);
             buffering = false;
             buffered.length = 0;
             unsubscribe?.();

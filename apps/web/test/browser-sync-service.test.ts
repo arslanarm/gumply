@@ -760,6 +760,14 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await expect(sync.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId });
   });
 
+  it("#sy2rben6: sync.state reports the stored binding's role for a shared vault member", async () => {
+    const parts = await fixture();
+    const read = service(parts, { trigger: undefined, currentBinding: async () => ({ ...parts.binding, role: "read" }), runRound: rounds().runRound });
+    await expect(read.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId, role: "read" });
+    const edit = service(parts, { trigger: undefined, currentBinding: async () => ({ ...parts.binding, role: "edit" }), runRound: rounds().runRound });
+    await expect(edit.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId, role: "edit" });
+  });
+
   it("#rwxt36fx: sync.live.open during startup waits for it (bounded) instead of failing at not_live", async () => {
     const parts = await fixture();
     let finishBinding!: (binding: Binding | null) => void;

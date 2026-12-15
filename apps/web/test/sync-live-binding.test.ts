@@ -1799,7 +1799,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       const page = waitingPage("Alpha", async () => ({ error: "vault_not_found" }));
       try {
         await settle();
-        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_open_failed:vault_not_found");
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_refused:vault_not_found");
       } finally {
         page.done();
         warn.mockRestore();
