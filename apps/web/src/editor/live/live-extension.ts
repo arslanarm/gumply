@@ -178,6 +178,12 @@ export interface LiveExtensionOptions {
    * typed is merged in once the room's state comes. False once it has, or the page stays a normal one.
    */
   onWaiting?: (waiting: boolean) => void;
+  /**
+   * #5vjgzpbb: the page belongs to a read member. Its editor shows the room but never saves the
+   * file: a save would stamp the reader's `updated:`, and every later edit by the owner would then
+   * meet a "changed" file and become a conflict copy.
+   */
+  onReadOnly?: () => void;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -718,6 +724,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (current?.role === "read") {
             readOnly = true;
+            options.onReadOnly?.();
             // Nothing a read member types goes into the room, nor waits for it.
             stopWaiting();
             editor.setEditable(false);
