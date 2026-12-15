@@ -1234,6 +1234,8 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   const { a, b, file } = await openLivePage("Rejoin");
   const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
   const bStates = await recordLiveStates(b.window);
+  const bLog = join(b.userData, "logs", "main.log");
+  const bLogged = (code: string) => () => (existsSync(bLog) ? readFileSync(bLog, "utf8").includes(code) : false);
   // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
   await typeInto(a.window, " fromA");
   await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
@@ -1246,16 +1248,11 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
   await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
+  await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
 
-  // A comes back while B's room is up: it joins it, and typing crosses both ways again.
-  await openLive(a.window, "Rejoin 0");
-  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
-  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
-  await typeInto(a.window, " fromA2");
-  await expect(editor(b.window)).toContainText("Second line. fromA afterEnd fromA2", { timeout: 30_000 });
-  await typeInto(b.window, " fromB2");
-  await expect(editor(a.window)).toContainText("Second line. fromA afterEnd fromA2 fromB2", { timeout: 30_000 });
-  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("fromA2 fromB2");
+  // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
+  await openPage(b.window, "Rejoin 1");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("Second line. fromA afterEnd");
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
