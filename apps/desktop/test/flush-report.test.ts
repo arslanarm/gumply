@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeFlush, describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames } from "../src/flush-report";
+import { describeFlush, describeFlushes, EXIT_FLUSH_SCRIPT, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames } from "../src/flush-report";
 
 describe("why the couldn't-be-saved dialog shows (#ms44vnit)", () => {
   it("reads the page's report, a bare boolean, or no answer", () => {
@@ -101,5 +101,21 @@ describe("#7d6eqecd: why the unsaved dialog shows, for the log (codes and counts
   it("a page from before the conflict field counts its conflict as failed (§6)", () => {
     const old = report([{ kind: "page", dirty: true, failed: true }]);
     expect(unsavedDialogCode("close", [{ name: "A", result: old }])).toBe("unsaved_dialog:close:saving=0:failed=1:conflict=0:no_answer=0:other=0");
+  });
+});
+
+describe("#dnxgv4cb: the flush main runs before closing, quitting or switching vaults", () => {
+  const run = (window: Record<string, unknown>) =>
+    new Function("window", "document", "HTMLElement", `return ${EXIT_FLUSH_SCRIPT}`)(window, { activeElement: null }, class {}) as unknown;
+
+  it("asks the page to settle: a page a live update made dirty meanwhile is flushed again", async () => {
+    const calls: unknown[] = [];
+    const report = { saved: true, ms: 1, timedOut: false, unsaved: [] };
+    expect(await run({ __gumplyFlush: (options: unknown) => { calls.push(options); return Promise.resolve(report); } })).toBe(report);
+    expect(calls).toEqual([{ settle: true }]);
+  });
+
+  it("a page without __gumplyFlush still answers saved, after a short wait", async () => {
+    expect(await run({})).toBe(true);
   });
 });

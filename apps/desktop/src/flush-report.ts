@@ -17,6 +17,15 @@ export interface PageFlushReport {
 /** The main process stopped waiting for the page. */
 export const NO_ANSWER = Symbol("no answer");
 
+/**
+ * What main runs in a page before closing, quitting or switching vaults. `settle` (#dnxgv4cb): the
+ * page flushes again a page a live update made dirty while the flush waited for another saver, so
+ * this decision never asks about work that is saved by then. The live room's flushes don't ask for
+ * it. A page without `__gumplyFlush` (an old one, or not loaded yet) gets a blur and a short wait.
+ */
+export const EXIT_FLUSH_SCRIPT =
+  "window.__gumplyFlush ? window.__gumplyFlush({ settle: true }) : (document.activeElement instanceof HTMLElement && document.activeElement.blur(), new Promise((r) => setTimeout(() => r(true), 800)))";
+
 function isReport(value: unknown): value is PageFlushReport {
   return typeof value === "object" && value !== null && typeof (value as { saved?: unknown }).saved === "boolean";
 }

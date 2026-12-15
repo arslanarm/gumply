@@ -289,3 +289,116 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     warn.mockRestore();
   });
 });
+
+describe("#dnxgv4cb: a page made dirty again while the flush waits for another saver", () => {
+  /** A saver whose flush ends only when `end` is called (UI preferences on a slow write). */
+  const slowSaver = () => {
+    let end: () => void = () => undefined;
+    const flush = vi.fn(() => new Promise<void>((resolve) => { end = resolve; }));
+    saver({ kind: "ui-state", bestEffort: true, isDirty: () => true, flush });
+    return { end: () => end(), flush };
+  };
+  /** A real page autosave whose file holds "first\n". */
+  const page = () => {
+    const writes: string[] = [];
+    const autosave = new Autosave({ save: async (value) => { writes.push(value); } });
+    autosave.reset("first\n");
+    saver({ kind: "page", isDirty: () => autosave.isDirty(), hasFailed: () => autosave.hasFailed(), flush: () => autosave.flush() });
+    return { autosave, writes };
+  };
+
+  it("a live update that changes the page is written, and the flush reports saved", async () => {
+    const slow = slowSaver();
+    const { autosave, writes } = page();
+    const report = flushAllSavesReport(5_000, true);
+    // The page's own flush has ended (nothing to write); the preferences are still out.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The room's state lands in the editor: `onUpdate` schedules a read.
+    autosave.scheduleRead(() => "first\nfrom A\n");
+    slow.end();
+    expect(await report).toMatchObject({ saved: true, timedOut: false, unsaved: [] });
+    expect(writes).toEqual(["first\nfrom A\n"]);
+    // Only the page is flushed again: the preferences' flush ran once.
+    expect(slow.flush).toHaveBeenCalledTimes(1);
+  });
+
+  it("a live update that leaves the text as saved writes nothing, and the flush reports saved", async () => {
+    const slow = slowSaver();
+    const { autosave, writes } = page();
+    const report = flushAllSavesReport(5_000, true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    autosave.scheduleRead(() => "first\n");
+    slow.end();
+    expect(await report).toMatchObject({ saved: true, unsaved: [] });
+    expect(writes).toEqual([]);
+  });
+
+  it("a saver still unsaved when its own flush ended is reported at once, not flushed again", async () => {
+    const flush = vi.fn(async () => {});
+    saver({ kind: "page", isDirty: () => true, flush });
+    const started = performance.now();
+    expect(await flushAllSavesReport(5_000, true)).toMatchObject({ saved: false, timedOut: false, unsaved: [{ kind: "page", dirty: true }] });
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("a failed save is reported, not flushed again", async () => {
+    let failed = false;
+    const flush = vi.fn(async () => {});
+    saver({ kind: "page", isDirty: () => failed, hasFailed: () => failed, flush });
+    const slow = slowSaver();
+    const report = flushAllSavesReport(5_000, true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    failed = true;
+    slow.end();
+    expect(await report).toMatchObject({ saved: false, unsaved: [{ kind: "page", failed: true }] });
+    expect(flush).toHaveBeenCalledTimes(1);
+  });
+
+  it("a page that keeps changing is flushed again at a pace, until the deadline, then reported", async () => {
+    // Saved when each flush ends; another update has landed by the time anyone looks again.
+    let looks = 0;
+    const flush = vi.fn(async () => {
+      looks = 0;
+    });
+    saver({ kind: "page", isDirty: () => looks++ > 0, flush });
+    const report = await flushAllSavesReport(300, true);
+    expect(report).toMatchObject({ saved: false, timedOut: true, unsaved: [{ kind: "page", dirty: true }] });
+    // Paced: about one flush per 50 ms, not one per tick.
+    expect(flush.mock.calls.length).toBeGreaterThan(1);
+    expect(flush.mock.calls.length).toBeLessThanOrEqual(8);
+  });
+
+  it("without settle (the live room's idle and session-end flushes) nothing is flushed twice", async () => {
+    const slow = slowSaver();
+    const { autosave, writes } = page();
+    const report = flushAllSavesReport(5_000);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    autosave.scheduleRead(() => "first\nfrom A\n");
+    slow.end();
+    // Reported as it is; the page's own quiet writes it later.
+    expect(await report).toMatchObject({ saved: false, unsaved: [{ kind: "page", dirty: true }] });
+    expect(writes).toEqual([]);
+  });
+
+  it("window.__gumplyFlush settles only when asked to (main asks before closing, quitting or switching vaults)", async () => {
+    setupDom();
+    const remove = installUnloadGuards();
+    try {
+      const run = async (options?: { settle?: boolean }) => {
+        const slow = slowSaver();
+        const { autosave } = page();
+        const report = window.__gumplyFlush!(options);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        autosave.scheduleRead(() => "first\nfrom A\n");
+        slow.end();
+        return report;
+      };
+      expect(await run({ settle: true })).toMatchObject({ saved: true, unsaved: [] });
+      cleanups.splice(0).forEach((cleanup) => cleanup());
+      expect(await run()).toMatchObject({ saved: false });
+    } finally {
+      remove();
+    }
+  });
+});
