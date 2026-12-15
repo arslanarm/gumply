@@ -697,7 +697,6 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     // #5tuxvscu: what each join takes out of the outbox, and why (counts only): stored by the room
     // (counter or state), or an earlier room's, kept as a copy.
     deps.log?.(`live_outbox_dropped:counter=${byCounter.length}:state=${byState.length}:other=${otherSessions.length}`);
-    if (drop.length > 0) await inTurn(() => outbox.remove(drop));
     outboxEntries = loaded.entries.length + loaded.undecryptable - drop.length;
 
     // Resend what is still not on the server (idempotent Y updates). A read member sends nothing.
@@ -705,6 +704,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     // chain, so after these): a whole state names every delete this device knows, also of another
     // device's typing that reached it only after it had deleted the element around it. Seen first,
     // that would read as deleted on purpose and not be put back there (#qbhjkdc5, #7igefiqq).
+    // #wwhkyrpt: resend before the prune write: in Firefox that write took long enough to hold back
+    // a device's offline typing (and the join's own settle) for seconds. The prune still takes its
+    // place in the outbox queue before any later write, and reports its failure as a code.
     if (!deps.readOnly) {
       for (const entry of remaining) {
         if (entry.sessionId !== header.sessionId) continue;
@@ -714,6 +716,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       }
     }
     if (resendFrames > 0) deps.log?.(`live_outbox_resend:${resendFrames}:${resendBytes}`);
+    if (drop.length > 0) {
+      void inTurn(() => outbox.remove(drop)).catch((error) => deps.log?.(`live_outbox_prune_failed:${errorName(error)}`));
+    }
     if (sessionMatches && !deps.readOnly) {
       // Push the resumed merged state so peers that never saw the unsaved edits converge.
       const full = Y.encodeStateAsUpdate(sessionDoc);
