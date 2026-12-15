@@ -1940,7 +1940,7 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
-      it("L-S1-8 without a snapshot a room keeps every update and baseIndex stays 0 for as long as it lives", async () => {
+      it("L-S1-11 without a snapshot a room keeps every update and baseIndex stays 0 for as long as it lives", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "keep-a");
         const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "keep-b");
         const vault = await newVault(a.session);
@@ -1974,7 +1974,7 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
-      it("L-S1-9 a room refuses an update past its 16 MB limit with 409 live_session_full, keeping the stored updates and serving them all", async () => {
+      it("L-S1-12 a room refuses an update past its 16 MB limit with 409 live_session_full, keeping the stored updates and serving them all", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "full-a");
         const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "full-b");
         const vault = await newVault(a.session);

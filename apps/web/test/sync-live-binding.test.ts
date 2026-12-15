@@ -931,7 +931,7 @@ describe("L-U2 ruled diverged and gating", () => {
         await settle();
         emit!({ kind: "live", path: "page.md", sessionId: "s", event: "ended", seq: 0, ...(reason ? { reason } : {}), ...(code ? { code } : {}) });
         emit!({ kind: "live", path: "page.md", sessionId: "s", event: "closed" });
-        expect(unavailable).toEqual(reason ? [{ pageId: "page" }] : []);
+        expect(unavailable).toEqual(reason ? [{ pageId: "page", ...(code ? { code } : {}) }] : []);
         expect(editor.isEditable).toBe(true);
       } finally {
         window.removeEventListener("gumply:live-unavailable", onUnavailable);
