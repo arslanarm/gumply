@@ -933,9 +933,20 @@ export class VaultSync {
       params.log?.(`conflict_copy_legacy:${reason}`);
     };
     const { files: scannedFiles, adopt, localAdopt, dropped: droppedCopies } = await reconcileSentCopies(params, scan.files, index.rows, manifest, copyOrigins, legacy);
-    const adoptedFrom = new Set(localAdopt.map((item) => item.from));
+    const adoptedFrom = new Set<string>();
+    const failedAdopt = new Set<string>();
+    const failedAdoptIds = new Set<string>();
     for (const { from, to, entry } of localAdopt) {
-      await params.store.syncMove(from, to, "rename");
+      try {
+        await params.store.syncMove(from, to, "rename");
+      } catch (error) {
+        // Leave the copy where it is and out of this round's decisions; a later round retries.
+        failedAdopt.add(from);
+        failedAdoptIds.add(entry.fileId);
+        params.log?.(`conflict_copy_adopt_failed:${errorCode(error)}`);
+        continue;
+      }
+      adoptedFrom.add(from);
       const copy = keptCopyOrigin(entry.copy);
       index = upsertRow(index, {
         fileId: entry.fileId,
@@ -948,11 +959,13 @@ export class VaultSync {
         ...(copy ? { copy } : {}),
       });
     }
-    const movedPaths = new Map(localAdopt.map((item) => [item.from, item.to]));
-    const scanned = scannedFiles.map((file) => {
-      const to = movedPaths.get(file.path);
-      return to ? { ...file, path: to } : file;
-    });
+    const movedPaths = new Map(localAdopt.filter((item) => adoptedFrom.has(item.from)).map((item) => [item.from, item.to]));
+    const scanned = scannedFiles
+      .filter((file) => !failedAdopt.has(file.path))
+      .map((file) => {
+        const to = movedPaths.get(file.path);
+        return to ? { ...file, path: to } : file;
+      });
     for (const { localPath, entry } of adopt) {
       if (index.rows.some((row) => row.fileId === entry.fileId)) continue;
       const copy = keptCopyOrigin(entry.copy) ?? localOriginFor(copyOrigins, localPath);
@@ -1044,6 +1057,8 @@ export class VaultSync {
       }
     }
     const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
+    // A failed local adopt leaves its winner copy untouched this round; the next round retries.
+    for (const id of failedAdoptIds) ids.delete(id);
     // §6.1: a server file outside this version's list (a newer version's settings file) is never
     // scanned here, so it would look deleted. It is neither written nor sent: the index only keeps
     // what the server has for it, so that snapshots and later rounds still know it (#ygwdqiwm).
@@ -1061,8 +1076,9 @@ export class VaultSync {
         continue;
       }
       ids.delete(id);
+      const remoteCopy = remote ? keptCopyOrigin(remote.copy) : undefined;
       index = remote
-        ? upsertRow(index, { fileId: id, path: remote.path, localPath: remote.path, kind: remote.kind, base: remote.hash, blobId: remote.blobId, epoch: remote.epoch })
+        ? upsertRow(index, { fileId: id, path: remote.path, localPath: remote.path, kind: remote.kind, base: remote.hash, blobId: remote.blobId, epoch: remote.epoch, ...(remoteCopy ? { copy: remoteCopy } : {}) })
         : removeRow(index, id);
     }
     const decisions = new Map<string, ReturnType<typeof decide>>();
@@ -1801,6 +1817,7 @@ export class VaultSync {
           // committed path; the hash stays the same, so a later remove still
           // matches B and takes apply-delete.
           const nextLocalPath = result.wrote ?? result.trash ?? local?.file.path ?? remote.path;
+          const remoteCopy = keptCopyOrigin(remote.copy);
           index = upsertRow(index, {
             fileId: id,
             path: remote.path,
@@ -1809,6 +1826,7 @@ export class VaultSync {
             base: mergedBytes && sha(mergedBytes) !== remote.hash ? row?.base ?? remote.hash : remote.hash,
             blobId: remote.blobId,
             epoch: remote.epoch,
+            ...(remoteCopy ? { copy: remoteCopy } : {}),
             phantom:
               result.wrote || result.trash
                 ? false
@@ -1968,7 +1986,7 @@ export class VaultSync {
     for (const [reason, count] of stampsIgnored) params.log?.(`live_stamp_ignored:${reason}:${count}`);
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];
-    for (const id of new Set([...held, ...renamedThere])) {
+    for (const id of new Set([...held, ...renamedThere, ...failedAdoptIds])) {
       const entry = manifest.files.get(id) ?? null;
       const row = rowById.get(id);
       const known = row && row.base !== null ? row : null;
@@ -2154,8 +2172,17 @@ export class VaultSync {
     if (!result.stopped) await clearBindingPending(params);
     if (!result.stopped && copyOrigins.size > 0) {
       const dropped = new Set(droppedCopies);
-      const consumed = [...copyOrigins.keys()].filter((path) =>
-        dropped.has(path) || adoptedFrom.has(path) || index.rows.some((row) => row.localPath === path || row.path === path));
+      const consumed: string[] = [];
+      for (const path of copyOrigins.keys()) {
+        if (dropped.has(path) || adoptedFrom.has(path) || index.rows.some((row) => row.localPath === path || row.path === path)) {
+          consumed.push(path);
+          continue;
+        }
+        // A stale handoff entry (e.g. a crash after the local adopt rename) no longer names a file
+        // and must not trip later rounds.
+        const exists = await params.store.syncExists(path).catch(() => true);
+        if (!exists) consumed.push(path);
+      }
       if (consumed.length > 0) {
         await consumeConflictOrigins(params.bindingDir, consumed).catch(() => params.log?.("conflict_origins_write_failed"));
       }
