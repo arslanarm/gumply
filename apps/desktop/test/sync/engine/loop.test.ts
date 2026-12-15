@@ -1536,6 +1536,98 @@ describe("E7 two-device outcomes", () => {
       }
     });
 
+    const setupServerFirst = async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      const planId = (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId;
+      const fromA = hash("from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      await writeFile(join(a.root, OLD), "from A\n");
+      await writeHandoff(a, [{ path: OLD, of: planId, base: fromA }]);
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const [bMade] = await copiesIn(b.root);
+      const bCopyId = (await indexRows(b)).rows.find((row) => row.path === bMade)!.fileId;
+      await stampCopy(b, bCopyId, planId, fromA);
+      return { a, b, planId, fromA, bMade: bMade!, bCopyId };
+    };
+
+    it("a failed adopt rename logs a code, leaves the copy in place and retries next round without a new id", async () => {
+      const { a, b, bMade, bCopyId } = await setupServerFirst();
+      const baseMove = a.store.syncMove.bind(a.store);
+      let fail = true;
+      a.store.syncMove = async (from: string, to: string, event: "rename" | "move") => {
+        if (fail) {
+          fail = false;
+          throw Object.assign(new Error("locked"), { code: "EPERM" });
+        }
+        return baseMove(from, to, event);
+      };
+      const logs: string[] = [];
+      await a.restart({ log: (line: string) => logs.push(line) }).run();
+      expect(logs).toContain("conflict_copy_adopt_failed:EPERM");
+      expect(logs.some((line) => line.startsWith("conflict_copy_dropped"))).toBe(false);
+      expect(await copiesIn(a.root)).toEqual([OLD]);
+      expect(await readFile(join(a.root, OLD), "utf8")).toBe("from A\n");
+      expect(await readdir(join(a.root, ".trash")).catch(() => [])).toEqual([]);
+      expect(JSON.parse(await readFile(join(a.binding, "conflict-origins.json"), "utf8")).copies).toEqual([
+        expect.objectContaining({ path: OLD }),
+      ]);
+      await a.sync.run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([bMade]);
+      expect(await copiesIn(b.root)).toEqual([bMade]);
+      expect((await indexRows(a)).rows.find((row) => row.localPath === bMade)?.fileId).toBe(bCopyId);
+      expect((await indexRows(a)).rows.some((row) => row.path === OLD || row.localPath === OLD)).toBe(false);
+      expect(await readFile(join(a.root, bMade), "utf8")).toBe("from A\n");
+    });
+
+    it("a crash after the local adopt rename (before the index save) settles on the winner id next round", async () => {
+      const { a, b, bMade, bCopyId, planId, fromA } = await setupServerFirst();
+      // Simulate the first step of the adopt (disk renamed) then a crash before saveIndex:
+      // the index has no row for the copy, and the handoff still names the old path.
+      await a.store.syncMove(OLD, bMade, "rename");
+      const logs: string[] = [];
+      await a.restart({ log: (line: string) => logs.push(line) }).run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([bMade]);
+      expect(await copiesIn(b.root)).toEqual([bMade]);
+      const row = (await indexRows(a)).rows.find((entry) => entry.localPath === bMade || entry.path === bMade);
+      expect(row?.fileId).toBe(bCopyId);
+      expect(row?.copy).toMatchObject({ v: 1, of: planId, base: fromA });
+      expect((await indexRows(a)).rows.filter((entry) => entry.path === bMade || entry.localPath === bMade)).toHaveLength(1);
+      expect(await readFile(join(a.root, bMade), "utf8")).toBe("from A\n");
+      expect(await readdir(join(a.root, ".trash")).catch(() => [])).toEqual([]);
+      expect(JSON.parse(await readFile(join(a.binding, "conflict-origins.json"), "utf8")).copies).toEqual([]);
+      expect(logs.some((line) => line.startsWith("conflict_copy_dropped") || line.startsWith("conflict_copy_adopt_failed"))).toBe(false);
+    });
+
+    it("keeps the local copy when the winner's path already exists locally (guard)", async () => {
+      const { a, b, bMade, bCopyId } = await setupServerFirst();
+      // First pull the server winner down; then A also has an unsent local copy at the old name.
+      await a.restart().run();
+      await writeFile(join(a.root, OLD), "from A\n");
+      await writeHandoff(a, [{ path: OLD, of: (await indexRows(a)).rows.find((row) => row.path === "Plan.md")!.fileId, base: hash("from A\n") }]);
+      await expect(a.restart().run()).resolves.toBeTruthy();
+      await b.sync.run();
+      // Nothing overwritten or trashed: both copies stay, the winner keeps its id.
+      for (const root of [a.root, b.root]) {
+        const copies = await copiesIn(root);
+        expect(copies).toHaveLength(2);
+        expect((await Promise.all(copies.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "from A\n"]);
+        expect(await readdir(join(root, ".trash")).catch(() => [])).toEqual([]);
+      }
+      expect((await indexRows(a)).rows.find((row) => row.localPath === bMade || row.path === bMade)?.fileId).toBe(bCopyId);
+      expect(await readFile(join(a.root, bMade), "utf8")).toBe("from A\n");
+      expect(await readFile(join(a.root, OLD), "utf8")).toBe("from A\n");
+    });
+
     it("an edited copy is not the same conflict and is kept beside the other", async () => {
       const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
       const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
