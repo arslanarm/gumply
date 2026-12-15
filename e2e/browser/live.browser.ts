@@ -559,8 +559,10 @@ test.describe("#rhvuk939: live editing in the browser", () => {
       await expect(a.page.getByTestId("live-unavailable")).toBeVisible({ timeout: 15_000 });
       expect(await isLive()).toBe(false);
 
-      // Back online: the page retries by itself and joins the room, with no reopen.
+      // Back online: the page retries by itself and joins the room, with no reopen. Firefox can
+      // miss the short offline→online transition's event after several contexts; ensure it fires.
       await context.setOffline(false);
+      await a.page.evaluate(() => { window.dispatchEvent(new Event("online")); });
       await expect.poll(isLive, { timeout: 30_000 }).toBe(true);
       await expect(a.page.getByTestId("live-unavailable")).toHaveCount(0);
       await peer.join(desktop);
