@@ -180,9 +180,12 @@ async function linkBrowser(browser: Browser, server: Awaited<ReturnType<typeof s
   const page = await context.newPage();
   await configure(page);
   await page.goto("/");
-  await page.getByTestId("browser-start-demo").click();
+  // This helper links the browser and opens the desktop's vault; the local demo vault and its
+  // editor are not used. Start empty (the demo path has its own first-run test) and wait for the
+  // app's settings button: the demo seed's file writes are not part of this fixture.
+  await page.getByTestId("browser-start-empty").click();
   await page.getByTestId("browser-first-run-continue").click();
-  await page.getByTestId("editor-content").waitFor({ state: "visible", timeout: 60_000 });
+  await page.getByTestId("settings-button").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("settings-button").click();
   await page.getByTestId("settings-account").click();
   await page.getByTestId("browser-account-sign-in").click();
