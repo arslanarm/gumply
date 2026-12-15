@@ -2164,6 +2164,10 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         window.dispatchEvent(new window.Event("focus"));
         await tick(RETRY_BACKOFF_MS);
         expect(opens).toHaveLength(1);
+        // A non-document transaction (such as setEditable on the trailing closed event) is not an edit.
+        editor.view.dispatch(editor.state.tr.setMeta("live-test", true));
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(1);
         // Clicking/focusing the editor is the page-level trigger and still rejoins.
         focusEditor(editor);
         await tick(RETRY_BACKOFF_MS);

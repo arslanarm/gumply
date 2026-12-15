@@ -708,7 +708,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             emitPageState();
           }
           // Never leave the page frozen or say "Live with …" after it ended.
-          if (!readOnly && wasEditable) editor.setEditable(true);
+          if (!readOnly && wasEditable && !editor.isEditable) editor.setEditable(true, false);
           if (peers.size > 0) {
             peers.clear();
             emitPresence();
@@ -805,7 +805,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        * edit, focus or ready.
        */
       const REOPEN_ON_READY = new Set(["offline", "not_ready", "not_live"]);
-      let editorReadyOff: (() => void) | null = null;
+      let editorUpdateOff: ((props: { transaction?: { docChanged?: boolean } }) => void) | null = null;
+      let editorFocusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -814,9 +815,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
       const disarmRetry = () => {
         retryArmed = false;
-        if (editorReadyOff) editor.off("update", editorReadyOff);
-        if (editorReadyOff) editor.off("focus", editorReadyOff);
-        editorReadyOff = null;
+        if (editorUpdateOff) editor.off("update", editorUpdateOff);
+        if (editorFocusOff) editor.off("focus", editorFocusOff);
+        editorUpdateOff = null;
+        editorFocusOff = null;
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = null;
       };
@@ -913,8 +915,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         // lost); edit/focus retries are allowed only once per arming and never for not_live.
         listenReady();
         if (allowTouch) {
-          editorReadyOff = fire;
-          editor.on("update", fire);
+          // Only real edits retry: TipTap also emits update for transactions that don't change the
+          // document (e.g. setEditable in the closed event after ended), which must not reopen.
+          editorUpdateOff = ({ transaction }) => { if (transaction?.docChanged) fire(); };
+          editor.on("update", editorUpdateOff);
+          editorFocusOff = fire;
           editor.on("focus", fire);
         }
       };
