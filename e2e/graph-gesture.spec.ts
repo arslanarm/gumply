@@ -41,6 +41,24 @@ async function writeBigVault(request: APIRequestContext): Promise<void> {
   await expect.poll(async () => (await request.get(`${API_URL}/api/pages`)).headers()['x-gumply-syncing'] ?? 'off', { timeout: 30_000 }).toBe('off');
 }
 
+interface PaintedFrame {
+  /** When the frame's canvas was cleared. */
+  start: number;
+  /** When the rAF callback that painted it returned (GraphCanvas re-arms the idle wait here). */
+  end: number;
+  /** When the frame first drew a link or its cached picture, else null. */
+  linkAt: number | null;
+}
+
+interface CountState {
+  __lines: number;
+  __inputs: number[];
+  __frames: PaintedFrame[];
+  /** Test seam: the next graph frame's node drawing spins for this long (#kcb98rkf). */
+  __slowMs: number;
+  __slowPending: boolean;
+}
+
 /** Opens the big graph, waits for it to settle, then counts every lineTo on any 2D context. */
 async function openCounted(page: Page) {
   await page.goto('/');
@@ -56,17 +74,31 @@ async function openCounted(page: Page) {
   await expect(canvas).not.toHaveAttribute('data-graph-arranging', 'true');
   await page.waitForTimeout(1_500); // the fit tween, and its links drawn again
   await page.evaluate((LINKS) => {
-    const w = window as unknown as { __lines: number; __inputs: number[] };
+    const w = window as unknown as CountState;
     w.__lines = 0;
     // When each camera input reached the page (its event time), to check the test's own premise.
     w.__inputs = [];
+    // Each painted graph frame: its start, its end (when the idle wait restarts) and whether it
+    // drew a link. Lets the slow-frame case measure the wait from the frame's end (#kcb98rkf).
+    w.__frames = [];
+    w.__slowMs = 0;
+    w.__slowPending = false;
     for (const type of ['wheel', 'click']) {
       document.addEventListener(type, (event) => w.__inputs.push(event.timeStamp), { capture: true });
     }
+    const mainCanvas = document.querySelector('[data-testid="graph-canvas"] canvas');
+    let paintStart: number | null = null;
+    let linkAt: number | null = null;
     const proto = CanvasRenderingContext2D.prototype;
+    const clearRect = proto.clearRect;
+    proto.clearRect = function (this: CanvasRenderingContext2D, x: number, y: number, width: number, height: number) {
+      if (mainCanvas !== null && this.canvas === mainCanvas && x === 0 && y === 0) paintStart = performance.now();
+      return clearRect.call(this, x, y, width, height);
+    };
     const lineTo = proto.lineTo;
     proto.lineTo = function (this: CanvasRenderingContext2D, x: number, y: number) {
       w.__lines += 1;
+      linkAt ??= performance.now();
       return lineTo.call(this, x, y);
     };
     // #pifuz5zs: at rest a big graph's links may come back as one copy of their cached picture (a canvas
@@ -75,15 +107,53 @@ async function openCounted(page: Page) {
     const drawImage = proto.drawImage as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
     proto.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
       const image = args[0];
-      if (image instanceof HTMLCanvasElement && image.width === this.canvas.width && image.height === this.canvas.height) w.__lines += LINKS;
+      if (image instanceof HTMLCanvasElement && image.width === this.canvas.width && image.height === this.canvas.height) {
+        w.__lines += LINKS;
+        linkAt ??= performance.now();
+      }
       return drawImage.apply(this, args);
     } as typeof proto.drawImage;
+    // #kcb98rkf: a slow frame made deterministic, without throttling the whole CPU (which also
+    // stretched the test's own inputs past the idle delay). Spins inside the graph's own node
+    // drawing of the first frame after a camera input, before GraphCanvas's onRenderFramePost
+    // re-arms the idle wait. Waiting for an input keeps a stray repaint before the wheel from
+    // consuming the seam.
+    const arc = proto.arc;
+    proto.arc = function (this: CanvasRenderingContext2D, x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean) {
+      if (mainCanvas !== null && this.canvas === mainCanvas && w.__slowPending && w.__inputs.length > 0) {
+        w.__slowPending = false;
+        const until = performance.now() + w.__slowMs;
+        while (performance.now() < until) {
+          // Deliberately block this frame's work (#kcb98rkf).
+        }
+      }
+      return arc.call(this, x, y, radius, startAngle, endAngle, counterclockwise);
+    };
+    // force-graph's animate is a requestAnimationFrame callback: wrapping it notes when each frame
+    // that painted the canvas ended, right after GraphCanvas's onRenderFramePost re-armed the wait.
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback: FrameRequestCallback): number =>
+      raf((time) => {
+        paintStart = null;
+        linkAt = null;
+        callback(time);
+        if (paintStart !== null) w.__frames.push({ start: paintStart, end: performance.now(), linkAt });
+      });
   }, NOTES * 2);
-  const lines = () => page.evaluate(() => (window as unknown as { __lines: number }).__lines);
+  const lines = () => page.evaluate(() => (window as unknown as CountState).__lines);
+  const frames = () => page.evaluate(() => (window as unknown as CountState).__frames.slice());
+  const inputs = () => page.evaluate(() => (window as unknown as CountState).__inputs.slice());
+  const slowFrame = (ms: number) => page.evaluate((duration) => {
+    const w = window as unknown as CountState;
+    w.__slowMs = duration;
+    w.__slowPending = true;
+  }, ms);
   const reset = () => page.evaluate(() => {
-    const w = window as unknown as { __lines: number; __inputs: number[] };
+    const w = window as unknown as CountState;
     w.__lines = 0;
     w.__inputs = [];
+    w.__frames = [];
+    w.__slowPending = false;
   });
   /**
    * The links drawn since `reset`, read mid-gesture. Each step must come before the links'
@@ -112,7 +182,7 @@ async function openCounted(page: Page) {
     test.skip(rested, note);
     return count;
   };
-  return { canvas, lines, reset, linesMidGesture };
+  return { canvas, lines, frames, inputs, slowFrame, reset, linesMidGesture };
 }
 
 /** A burst of wheel steps, each closer than the idle delay to the last: no frame may draw a link. */
@@ -148,28 +218,47 @@ test('a big graph hides its links while the camera moves and draws them again af
   await expect.poll(lines, { timeout: 10_000 }).toBeGreaterThan(NOTES);
 });
 
-test('frames slower than the idle delay (DPR 2, 16× CPU) still draw no link mid-gesture (B-fix)', async ({ browser, request, vault }) => {
+test('frames slower than the idle delay still draw no link until the camera rests (B-fix)', async ({ browser, request, vault }) => {
   // A gesture frame at DPR 2 on a slow laptop takes ~1 s. The idle wait used to count from the
   // last input only, so it ran out during a frame, between two wheel steps, and the next frame
   // drew every link. It now starts over at the end of each frame while the camera moves.
+  // #kcb98rkf: the slow frame is made with a seam (only the graph's node drawing spins, past the
+  // idle delay), not with CPU throttling, which also stretched the test's own wheel inputs past it.
+  // One wheel step is enough for the B-fix's claim: the idle wait must restart at the frame's end.
   test.setTimeout(600_000);
   await vault.reset();
   await writeBigVault(request);
   const context = await browser.newContext({ baseURL: BASE_URL, deviceScaleFactor: 2, viewport: { width: 1280, height: 800 } });
   try {
     const page = await context.newPage();
-    const { canvas, lines, reset } = await openCounted(page);
+    const { canvas, lines, frames, inputs, slowFrame, reset } = await openCounted(page);
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForTimeout(1_500);
-    const cdp = await context.newCDPSession(page);
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 16 });
     await reset();
-    await wheelBurst(page, box, 6);
-    // Each step's frame is now slower than the idle delay: still no link until the camera rests.
-    expect(await lines()).toBe(0);
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    await slowFrame(IDLE_MS + 120);
+    await page.mouse.wheel(0, -100);
+    // The links come back once the camera rests (two per note here), after the slow frame.
     await expect.poll(lines, { timeout: 30_000 }).toBeGreaterThan(NOTES);
+    const painted = await frames();
+    const slowIndex = painted.findIndex((frame) => frame.end - frame.start > IDLE_MS);
+    expect(slowIndex).toBeGreaterThanOrEqual(0);
+    const slow = painted[slowIndex]!;
+    // The seam must have slowed a frame painted after the wheel input, not a stray repaint before
+    // it: the B-fix's timer has to be running when the slow frame starts (same timebase).
+    const inputTimes = await inputs();
+    expect(inputTimes.length).toBeGreaterThan(0);
+    expect(slow.start).toBeGreaterThanOrEqual(inputTimes[0]!);
+    // The slow frame itself draws no link...
+    expect(slow.linkAt).toBeNull();
+    // ...and the links stay hidden until the idle delay has passed since that frame ended. With
+    // the B-fix reverted the wait counted from the input only, ran out during the slow frame, and
+    // the very next frame drew every link well inside the delay.
+    const nextDraw = painted.slice(slowIndex + 1).find((frame) => frame.linkAt !== null);
+    expect(nextDraw).toBeDefined();
+    const gap = Math.round(nextDraw!.start - slow.end);
+    test.info().annotations.push({ type: 'gesture-gap', description: `slow frame ${Math.round(slow.end - slow.start)} ms, ${gap} ms from its end to the first link draw` });
+    expect(gap).toBeGreaterThanOrEqual(IDLE_MS - 20);
   } finally {
     await context.close();
   }
