@@ -2073,6 +2073,88 @@ describe("#4qkzg8zp: a read member", () => {
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
     }
   });
+
+  it("marks a later page read-only from the known role before its own role answer arrives", async () => {
+    setupDom();
+    let answers = 0;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => {
+        answers += 1;
+        if (answers === 1) return { ok: true, result: { phase: "ready", vaultId: "v", role: "read", deviceName: "Laptop" } };
+        return new Promise(() => undefined);
+      },
+    };
+    const bridge: LiveBridge = {
+      open: () => new Promise(() => undefined),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const first = makeEditor("read me", [createLiveExtension({ pageId: "a", path: "a.md", kind: "page", bridge })]);
+    const onReadOnly = vi.fn();
+    let second: Editor | null = null;
+    try {
+      await settle();
+      expect(first.isEditable).toBe(false);
+      second = makeEditor("read me too", [
+        createLiveExtension({ pageId: "b", path: "b.md", kind: "page", bridge, onReadOnly }),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(second.isEditable).toBe(false);
+      expect(onReadOnly).toHaveBeenCalledTimes(1);
+    } finally {
+      first.destroy();
+      second?.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+  it("waits for an empty room to be seeded, then gives up after 15 s, still read-only on the synced file", async () => {
+    vi.useFakeTimers();
+    setupDom();
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role: "read", deviceName: "Laptop" } }),
+    };
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const closed: string[] = [];
+    const unavailable: unknown[] = [];
+    const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
+    window.addEventListener("gumply:live-unavailable", onUnavailable);
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: (path) => { closed.push(path); },
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Synced text", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      expect(listener).not.toBeNull();
+      expect(editor.isEditable).toBe(false);
+      // The room exists but its first text has not come yet (no writer seeded it).
+      listener!({ event: "joined" });
+      await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS - 20);
+      expect(closed).toEqual([]);
+      expect(unavailable).toEqual([]);
+      expect(editor.getText().trim()).toBe("Synced text");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(closed).toEqual(["p.md"]);
+      expect(unavailable).toEqual([{ pageId: "p" }]);
+      expect(editor.isEditable).toBe(false);
+      expect(editor.getText().trim()).toBe("Synced text");
+    } finally {
+      editor.destroy();
+      window.removeEventListener("gumply:live-unavailable", onUnavailable);
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("#7igefiqq: a concurrent list move doesn't lose the other device's items", () => {

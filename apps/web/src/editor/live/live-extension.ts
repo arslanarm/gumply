@@ -188,7 +188,7 @@ export interface LiveExtensionOptions {
    * file: a save would stamp the reader's `updated:`, and every later edit by the owner would then
    * meet a "changed" file and become a conflict copy.
    */
-  onReadOnly?: () => void;
+  onReadOnly?: (readOnly: boolean) => void;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -317,6 +317,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const peers = new Map<string, LivePeer>();
       let offline = false;
       let readOnly = false;
+      /** Told the editor it is read-only from the last known role, until this page's answer comes. */
+      let markedReadOnly = false;
       let active = false;
       let outside: { copyPath: string } | null = null;
       let pendingMapped: Uint8Array | null = null;
@@ -664,7 +666,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       // A read member must never be briefly editable while the role/session is fetched. Anyone else
       // types on while the page waits for the room (#4qkzg8zp): that is merged in once it comes.
-      if (wasEditable && knownRole === "read") editor.setEditable(false);
+      // The editor also needs to know it is read-only now, so a room update arriving before a fresh
+      // role answer cannot make its page save (#5vjgzpbb, #vk3am832).
+      if (knownRole === "read") {
+        markedReadOnly = true;
+        options.onReadOnly?.(true);
+        if (wasEditable) editor.setEditable(false);
+      }
       /** The page's text when it was opened, while it waits for the room; null after. */
       let waitBase: string | null = editorText();
       /** The page's document then: what the person changed is told from it (#3x9jnvwb). */
@@ -730,12 +738,26 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (current?.role === "read") {
             readOnly = true;
-            options.onReadOnly?.();
-            // Nothing a read member types goes into the room, nor waits for it.
-            stopWaiting();
+            markedReadOnly = true;
+            options.onReadOnly?.(true);
+            // A read member cannot seed, but it still waits for the room's first state so it can
+            // follow a writer's seed; the 15 s wait gives up on the synced file if none comes
+            // (#vk3am832).
             editor.setEditable(false);
             editor.view.setProps({ editable: () => false });
             emitPageState();
+          } else if (known && markedReadOnly) {
+            if (typeof current?.role === "string") {
+              // The earlier known role was read, but this page's answer is a real other role: the
+              // page may be saved as usual again (e.g. a reader promoted to editor).
+              markedReadOnly = false;
+              readOnly = false;
+              options.onReadOnly?.(false);
+              if (wasEditable) editor.setEditable(true);
+            } else {
+              // No role answered: fail closed on the read-only page.
+              readOnly = true;
+            }
           }
           // Subscribe before `open`: main emits `reset`/`update`/`joined`/`diverged` while
           // `open` is still resolving. Buffer by path, then flush in order once the session id

@@ -129,6 +129,18 @@ it("a read member's live page shows the owner's typing and never saves the file"
   expect(disk.content).toBe("Base");
 });
 
+it("a read member's empty room that gets the owner's first update never saves the file", async () => {
+  const editor = await open("read");
+  const doc = room(editor, "Owner");
+  await live("joined");
+  await live("update", Y.encodeStateAsUpdate(doc));
+  await pass(3000);
+  doc.destroy();
+  expect(editor.getText().trim()).toBe("Owner");
+  expect(disk.saves).toBe(0);
+  expect(disk.content).toBe("Base");
+});
+
 it("a writer's live page saves the room's text, as before", async () => {
   const editor = await open("write");
   expect(rememberedLivePageState("Note").readOnly).toBe(false);

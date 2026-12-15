@@ -1732,6 +1732,42 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           first.destroy();
           second.destroy();
         }
+
+        // A writer's seed frame is lost, a second writer seeds the room, then the first writer
+        // rejoins: its own update still goes into the room beside the second writer's seed, so
+        // neither writer's text is lost (#vk3am832).
+        const secondDevice = await openDevice(env, "seed-second");
+        const lost = await liveClient(env.token, established.session);
+        const winner = await liveClient(env.token, secondDevice.session);
+        const rejoined = await liveClient(env.token, established.session);
+        const file3 = "file-seed-lost";
+        try {
+          const jA = await joinLive(lost, vault, file3);
+          expect(jA.seed).toBe(true);
+          lost.sendBinary(liveEncode(LIVE.leave, { vault, sessionId: jA.sessionId }));
+          lost.destroy();
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          const jB = await joinLive(winner, vault, file3);
+          expect(jB.seed).toBe(true);
+          expect(jB.sessionId).toBe(jA.sessionId);
+          const frameB = await makeFrame({ key, epoch: 1, account: env.accountId, device: secondDevice.deviceId, vault, file: file3, session: jB.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          winner.sendBinary(liveEncode(LIVE.update, { vault, sessionId: jB.sessionId }, frameB));
+          const storedB = await joinLive(winner, vault, file3, jB.sessionId);
+          expect(storedB.updates).toEqual([b64(frameB)]);
+
+          const jA2 = await joinLive(rejoined, vault, file3);
+          expect(jA2.seed).toBe(false);
+          expect(jA2.sessionId).toBe(jB.sessionId);
+          expect(jA2.updates).toEqual([b64(frameB)]);
+          const frameA = await makeFrame({ key, epoch: 1, account: env.accountId, device: established.deviceId, vault, file: file3, session: jA2.sessionId, counter: 1, kind: LIVE_KIND_Y_UPDATE });
+          rejoined.sendBinary(liveEncode(LIVE.update, { vault, sessionId: jA2.sessionId }, frameA));
+          const stored = await joinLive(rejoined, vault, file3, jA2.sessionId);
+          expect(stored.updates).toEqual([b64(frameB), b64(frameA)]);
+        } finally {
+          lost.destroy();
+          winner.destroy();
+          rejoined.destroy();
+        }
       });
 
       it("L-S1-4 N updates add N to the vault's frame counter", async () => {
