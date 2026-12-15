@@ -178,12 +178,10 @@ export function upsertRow(data: LocalIndexData, row: IndexRow): LocalIndexData {
   const previous = data.rows.find((existing) => existing.fileId === row.fileId);
   const copy = keptCopyOrigin(row.copy) ?? previous?.copy;
   const rows = data.rows.filter((existing) => existing.fileId !== row.fileId);
-  rows.push({
-    ...row,
-    path: manifestPath(row.path),
-    localPath: localPath(row.localPath),
-    ...(copy ? { copy } : {}),
-  });
+  const stored: IndexRow = { ...row, path: manifestPath(row.path), localPath: localPath(row.localPath) };
+  if (copy) stored.copy = copy;
+  else delete stored.copy;
+  rows.push(stored);
   return { ...data, rows };
 }
 
