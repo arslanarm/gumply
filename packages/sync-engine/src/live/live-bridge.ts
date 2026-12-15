@@ -292,8 +292,11 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       // Replacing an existing session for this path must not leak it (or its exclusion).
       // #4qkzg8zp: with no connection the join can't be sent; the page stays a normal page, now.
       if (!deps.socket.isOpen()) throw Object.assign(new Error("offline"), { code: "offline" });
-      opening.get(path)?.stop();
       const existing = sessions.get(path);
+      // #kzkvfbg7: the session under this name is a moved page's, still open in its editor. Another
+      // page opened here stays a normal page (its editor says so) rather than end that session.
+      if (existing && existing.where.file !== path) throw Object.assign(new Error("page_moved"), { code: "page_moved" });
+      opening.get(path)?.stop();
       if (existing) {
         existing.session.stop();
         deps.onPageClose?.(existing.where.file);

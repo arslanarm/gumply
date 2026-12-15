@@ -16,6 +16,25 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
  */
 /** A peer's text reached the page: as `reset` when it was the room's first, else as `update`. */
 const applied = (events: LiveBridgeEvent[]) => events.filter((event) => event.event === "update" || event.event === "reset");
+// #8f59xcxa: when this device is done with a session, main learns which other devices took
+// part, by the names their decrypted frames carried, and saves a "Live with" History version.
+const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {
+  const doc = new Y.Doc();
+  doc.getText("t").insert(0, `from ${name}`);
+  const frame = await encryptLiveFrame({
+    frameKey,
+    epoch: 1,
+    sender,
+    counter,
+    vaultId: "v",
+    fileId: "f",
+    sessionId: "s1",
+    kind: LIVE_KIND_Y_UPDATE,
+    payload: encodeLivePayload(name, Y.encodeStateAsUpdate(doc)),
+  });
+  return encodeLiveMessage(LIVE_UPDATE_OUT, { vault: "v", sessionId: "s1", index: counter }, frame);
+};
+
 const until = (check: () => void) => vi.waitFor(check, { timeout: 4_000, interval: 10 });
 
 class FakeSocket implements DeviceSocket {
@@ -646,25 +665,6 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     }
   });
 
-  // #8f59xcxa: when this device is done with a session, main learns which other devices took
-  // part, by the names their decrypted frames carried, and saves a "Live with" History version.
-  const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {
-    const doc = new Y.Doc();
-    doc.getText("t").insert(0, `from ${name}`);
-    const frame = await encryptLiveFrame({
-      frameKey,
-      epoch: 1,
-      sender,
-      counter,
-      vaultId: "v",
-      fileId: "f",
-      sessionId: "s1",
-      kind: LIVE_KIND_Y_UPDATE,
-      payload: encodeLivePayload(name, Y.encodeStateAsUpdate(doc)),
-    });
-    return encodeLiveMessage(LIVE_UPDATE_OUT, { vault: "v", sessionId: "s1", index: counter }, frame);
-  };
-
   it("tells main which devices took part when the room ends (#8f59xcxa)", async () => {
     const socket = new FakeSocket();
     socket.seedRole = false;
@@ -863,6 +863,63 @@ describe("#kzkvfbg7: a live page's file moved by another device", () => {
     await until(() => expect(calls).toContain("close Renamed.md"));
     expect(calls).toEqual(["open Ren 0.md", "moved Ren 0.md Renamed.md", "left room Renamed.md", "close Renamed.md"]);
     expect(events.filter((event) => event.event === "closed").map((event) => event.path)).toEqual(["Ren 0.md"]);
+  });
+
+  it("another page opened under the old name is refused: the moved page's session and its text go on", async () => {
+    const socket = new FakeSocket();
+    const calls: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onPageOpen: (path) => calls.push(`open ${path}`),
+      onPageClose: (path) => calls.push(`close ${path}`),
+      onLeftRoom: (path) => calls.push(`left room ${path}`),
+    });
+    await bridge.open({ path: "Ren 0.md", fileId: "f-move", readOnly: false });
+    bridge.moved("Ren 0.md", "Renamed.md");
+    const joins = socket.sent.filter((type) => type === LIVE_JOIN).length;
+    await expect(bridge.open({ path: "Ren 0.md", fileId: "f-new", readOnly: false })).rejects.toMatchObject({ code: "page_moved" });
+    expect(socket.sent.filter((type) => type === LIVE_JOIN).length).toBe(joins);
+    // The renamed page is still live: what its editor types goes to the room, and its file is let go on close.
+    const sent = socket.sent.filter((type) => type === LIVE_UPDATE).length;
+    bridge.update("Ren 0.md", b64(new Uint8Array([1])));
+    await until(() => expect(socket.sent.filter((type) => type === LIVE_UPDATE).length).toBe(sent + 1));
+    bridge.close("Ren 0.md");
+    await until(() => expect(calls).toContain("close Renamed.md"));
+    expect(calls).toEqual(["open Ren 0.md", "left room Renamed.md", "close Renamed.md"]);
+  });
+
+  it("an end whose save fails keeps the page live and held under its new name; the next end records it there", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const calls: string[] = [];
+    const ends: string[] = [];
+    let saves = 0;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      flush: async () => { if (saves++ === 0) throw Object.assign(new Error("disk"), { code: "EIO" }); },
+      commit: async () => ({ seq: 3 }),
+      onPageOpen: (path) => calls.push(`open ${path}`),
+      onPageClose: (path) => calls.push(`close ${path}`),
+      onSessionEnd: ({ path }) => { ends.push(path); },
+    });
+    await bridge.open({ path: "Ren 0.md", fileId: "f", readOnly: false });
+    socket.deliver(await peerUpdate(key, 1, "Desktop"));
+    bridge.moved("Ren 0.md", "Renamed.md");
+    await expect(bridge.end("Ren 0.md")).rejects.toMatchObject({ code: "EIO" });
+    expect(calls).toEqual(["open Ren 0.md", "open Renamed.md"]);
+    await bridge.end("Ren 0.md");
+    await until(() => expect(ends).toEqual(["Renamed.md"]));
+    expect(calls).toEqual(["open Ren 0.md", "open Renamed.md", "close Renamed.md"]);
   });
 });
 

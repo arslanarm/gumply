@@ -1366,6 +1366,7 @@ export class VaultSync {
         outgoing.push({ change: { op: "move", fileId: id, path: file.path }, base: row.base, byGumply: true });
       }
     }
+    let followed = 0;
     for (const [id, move] of liveFollows) {
       const row = rowById.get(id)!;
       const remote = manifest.files.get(id)!;
@@ -1385,18 +1386,28 @@ export class VaultSync {
         await port.move(move.from, move.to, sameFolder ? "rename" : "move");
         if (!base || !theirs) return null;
         let moved: LiveMoved | null = null;
+        let conflicts = 0;
         // In the store's queue: a save of the page can't land between the read and the write.
-        await params.store.syncRewrite(move.to, remote.kind, (before) => {
+        // The file has moved by now, and the move stands: properties that can't be written wait
+        // for the session's end, as unreadable ones do.
+        return params.store.syncRewrite(move.to, remote.kind, (before) => {
           const props = withProperties(base, before, theirs);
           if (!props) return null;
-          propsConflicts += props.conflicts;
           moved = { before, after: props.bytes };
+          conflicts = props.conflicts;
           return props.bytes;
+        }).then(() => {
+          propsConflicts += conflicts;
+          return moved;
+        }, (error: unknown) => {
+          params.log?.(`live_props_write_failed:${errorCode(error)}`);
+          count(liveProps, "write");
+          return null;
         });
-        return moved;
       };
       try {
         await params.liveMove!(move, apply);
+        followed += 1;
       } catch (error) {
         // The file stays where it is, and the move waits for the session's end.
         params.log?.(`live_move_failed:${errorCode(error)}`);
@@ -1411,7 +1422,7 @@ export class VaultSync {
       found = upsertRow(found, { ...(found.rows.find((item) => item.fileId === id) ?? next), path: remote.path, localPath: move.to });
       await saveIndex(indexFile(params.bindingDir), found);
     }
-    if (liveSends.size + liveFollows.size > 0) params.log?.(`live_moved:${liveSends.size}:${liveFollows.size}`);
+    if (liveSends.size + followed > 0) params.log?.(`live_moved:${liveSends.size}:${followed}`);
     for (const [reason, n] of livePutOff) params.log?.(`live_move_put_off:${reason}:${n}`);
     for (const [reason, n] of liveProps) params.log?.(`live_props_put_off:${reason}:${n}`);
     if (propsConflicts > 0) params.log?.(`live_props_conflict:${propsConflicts}`);

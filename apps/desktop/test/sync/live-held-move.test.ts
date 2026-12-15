@@ -24,18 +24,20 @@ let h: RuleHarness;
 beforeEach(async () => { h = await createRuleHarness(); });
 afterEach(async () => { await h.close(); });
 
-interface Live { paths: Set<string>; moves: string[]; logs: string[]; hook: NonNullable<LoopParams["liveMove"]> }
+interface Live { paths: Set<string>; moves: string[]; logs: string[]; mapped: boolean[]; hook: NonNullable<LoopParams["liveMove"]> }
 /** What vault-live does: the session (here its held path) takes the new name before the file moves, and back if that fails. */
 function live(): Live {
   const state: Live = {
     paths: new Set(),
     moves: [],
     logs: [],
+    mapped: [],
     hook: async (move, apply) => {
       state.paths.delete(move.from);
       state.paths.add(move.to);
       try {
-        await apply();
+        // Whether the editor would take the new properties (only those the file has).
+        state.mapped.push((await apply()) !== null);
         state.moves.push(`${move.from} -> ${move.to}`);
       } catch (error) {
         state.paths.delete(move.to);
@@ -83,6 +85,7 @@ describe("a rename of a page held live on both devices", () => {
     expect(h.head()).toBe(head + 1);
     await round(b);
     expect(lb.moves).toEqual(["Ren 0.md -> Renamed.md"]);
+    expect(lb.mapped).toEqual([true]);
     expect([...lb.paths]).toEqual(["Renamed.md"]);
     expect(await visible(b.root)).toEqual(["Renamed.md"]);
     const onB = await text(join(b.root, "Renamed.md"));
@@ -228,6 +231,52 @@ describe("the properties: three-way, per key (base, this file, the server's)", (
     expect(await text(join(b.root, "Renamed.md"))).toBe(odd);
     expect(lb.logs).toContain("live_props_put_off:unparsed:1");
   }, 30000);
+
+  it("properties that can't be written after the move: the move stands, the properties wait, one page", async () => {
+    const la = live();
+    const lb = live();
+    const { a, b } = await twoDevices({ "Ren 0.md": page("Ren 0") }, la, lb);
+    const id = (await ids(a))["Ren 0.md"];
+    lb.paths.add("Ren 0.md");
+    await writeFile(join(b.root, "Ren 0.md"), page("Ren 0", "typed on B"));
+    await a.store.update("Ren 0", { title: "Renamed" });
+    await round(a);
+    const store = paramsOf(b).store;
+    const rewrite = store.syncRewrite;
+    // The new properties are made, but the write fails: the file keeps the ones it had.
+    store.syncRewrite = async (path, _kind, next) => {
+      store.syncRewrite = rewrite;
+      next(new TextEncoder().encode((await text(join(b.root, path)))!));
+      throw Object.assign(new Error("disk"), { code: "EIO" });
+    };
+    const head = h.head();
+    await round(b);
+    expect(lb.moves).toEqual(["Ren 0.md -> Renamed.md"]);
+    expect(lb.mapped).toEqual([false]);
+    expect([...lb.paths]).toEqual(["Renamed.md"]);
+    expect(await visible(b.root)).toEqual(["Renamed.md"]);
+    expect(await text(join(b.root, "Renamed.md"))).toBe(page("Ren 0", "typed on B"));
+    expect(await ids(b)).toEqual({ "Renamed.md": id });
+    expect(lb.logs).toContain("live_props_write_failed:EIO");
+    expect(lb.logs).toContain("live_props_put_off:write:1");
+    expect(lb.logs).toContain("live_moved:0:1");
+    expect(lb.logs.filter((code) => code.startsWith("live_move_failed"))).toEqual([]);
+    // Still live: nothing goes up, and no other id or copy appears.
+    await round(b);
+    expect(h.head()).toBe(head);
+    expect(await visible(b.root)).toEqual(["Renamed.md"]);
+    // The session's end: one page, one id, the new title and B's text.
+    lb.paths.clear();
+    await round(b);
+    await round(a);
+    for (const device of [a, b]) {
+      expect(await visible(device.root)).toEqual(["Renamed.md"]);
+      expect(await ids(device)).toEqual({ "Renamed.md": id });
+    }
+    const onB = await text(join(b.root, "Renamed.md"));
+    expect(props(onB)).toContain("title: Renamed");
+    expect(onB).toContain("typed on B");
+  }, 30000);
 });
 
 describe("not followed while live: put off as today", () => {
@@ -301,6 +350,8 @@ describe("not followed while live: put off as today", () => {
     await expect(round(failing)).resolves.toBeUndefined();
     expect(await visible(b.root)).toEqual(["Ren 0.md"]);
     expect(lb.logs).toContain("live_move_failed:busy");
+    // Only a move that took is counted.
+    expect(lb.logs.filter((code) => code.startsWith("live_moved"))).toEqual([]);
     // The next round, the page still live, follows then, with the new title.
     await round(b);
     expect(lb.moves).toEqual(["Ren 0.md -> Renamed.md"]);
