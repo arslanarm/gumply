@@ -806,7 +806,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        */
       const REOPEN_ON_READY = new Set(["offline", "not_ready", "not_live"]);
       let editorReadyOff: (() => void) | null = null;
-      let focusOff: (() => void) | null = null;
       let retryArmed = false;
       let retrying = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -818,8 +817,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (editorReadyOff) editor.off("update", editorReadyOff);
         if (editorReadyOff) editor.off("focus", editorReadyOff);
         editorReadyOff = null;
-        if (focusOff) window.removeEventListener("focus", focusOff);
-        focusOff = null;
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = null;
       };
@@ -919,8 +916,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           editorReadyOff = fire;
           editor.on("update", fire);
           editor.on("focus", fire);
-          focusOff = fire;
-          window.addEventListener("focus", fire);
         }
       };
 

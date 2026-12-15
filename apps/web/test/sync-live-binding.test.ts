@@ -1879,6 +1879,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     };
     const fakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const tick = async (ms = 10) => { await vi.advanceTimersByTimeAsync(ms); };
+    const focusEditor = (editor: Editor) => (editor as unknown as { emit(name: string): void }).emit("focus");
 
     for (const code of ["offline", "not_ready", "not_live"]) {
       it(`an open that failed with ${code} opens again when main is ready, and the page goes live`, async () => {
@@ -2051,7 +2052,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       try {
         await tick();
         expect(page.opens).toHaveLength(1);
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick(RETRY_BACKOFF_MS);
         expect(page.opens).toHaveLength(2);
         expect(page.order).toEqual(["open", "flush", "open"]);
@@ -2078,7 +2079,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await tick();
         typeAtEnd(page.editor, " three");
         await tick();
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick();
         expect(page.opens).toHaveLength(2);
         expect(page.order).toEqual(["open", "flush", "open"]);
@@ -2100,7 +2101,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         await tick();
         expect(page.opens).toHaveLength(1);
         typeAtEnd(page.editor, " typed");
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         await tick();
         expect(page.opens).toHaveLength(1);
         expect(page.order).toEqual(["open"]);
@@ -2135,6 +2136,40 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       } finally {
         page.done();
         warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#icrzufn7 regression: window focus after a normal ended does not reopen; editor focus does", async () => {
+      fakeClock();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const opens: number[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${opens.push(opens.length)}`, role: "seed" }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true }),
+      ]);
+      try {
+        await tick();
+        expect(opens).toHaveLength(1);
+        listener!({ event: "ended" });
+        await tick();
+        // Activating the app window must not reopen a room over A's end commit.
+        window.dispatchEvent(new window.Event("focus"));
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(1);
+        // Clicking/focusing the editor is the page-level trigger and still rejoins.
+        focusEditor(editor);
+        await tick(RETRY_BACKOFF_MS);
+        expect(opens).toHaveLength(2);
+      } finally {
+        editor.destroy();
         vi.useRealTimers();
       }
     });
@@ -2263,7 +2298,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         // Burst ready events, focus and edits across 60 s while every open fails.
         for (let i = 0; i < 12; i += 1) {
           page.ready();
-          window.dispatchEvent(new window.Event("focus"));
+          focusEditor(page.editor);
           page.editor.commands.insertContent("x");
           await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         }
@@ -2274,13 +2309,13 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         }
         // Capped: further triggers (even past 60 s) do nothing until the page is reopened.
         page.ready();
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(page.editor);
         page.editor.commands.insertContent("y");
         await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS * 4);
         expect(page.opens).toHaveLength(5);
         for (let i = 0; i < 6; i += 1) {
           page.ready();
-          window.dispatchEvent(new window.Event("focus"));
+          focusEditor(page.editor);
           page.editor.commands.insertContent("z");
           await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
         }
@@ -2328,7 +2363,7 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         expect(unavailable).toContainEqual({ pageId: "r", code: "live_session_full" });
         expect(readyListeners.size).toBe(0);
         editor.commands.insertContentAt(editor.state.doc.content.size - 1, " typed");
-        window.dispatchEvent(new window.Event("focus"));
+        focusEditor(editor);
         for (const next of readyListeners) next();
         await settle();
         expect(opens).toBe(1);
