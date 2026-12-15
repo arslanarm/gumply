@@ -884,6 +884,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           readyOff?.();
           readyOff = null;
           readyPending = false;
+        } else {
+          // Non-retriable outcome (e.g. live_elsewhere): nothing should keep listening for ready.
+          readyOff?.();
+          readyOff = null;
+          readyPending = false;
         }
       };
       const listenReady = () => {

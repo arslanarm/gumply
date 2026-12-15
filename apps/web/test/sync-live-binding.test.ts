@@ -2273,11 +2273,18 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         for (let i = 1; i < page.times.length; i += 1) {
           expect(page.times[i]! - page.times[i - 1]!).toBeGreaterThanOrEqual(RETRY_BACKOFF_MS);
         }
-        // Capped: further triggers do nothing until the page is reopened.
+        // Capped: further triggers (even past 60 s) do nothing until the page is reopened.
         page.ready();
         window.dispatchEvent(new window.Event("focus"));
         page.editor.commands.insertContent("y");
         await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS * 4);
+        expect(page.opens).toHaveLength(5);
+        for (let i = 0; i < 6; i += 1) {
+          page.ready();
+          window.dispatchEvent(new window.Event("focus"));
+          page.editor.commands.insertContent("z");
+          await vi.advanceTimersByTimeAsync(RETRY_BACKOFF_MS);
+        }
         expect(page.opens).toHaveLength(5);
         // Reopening the page starts a fresh attempt count.
         const reopened = retryingPage("Alpha", [{ error: "offline" }]);
