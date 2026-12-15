@@ -408,7 +408,8 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
       expect(copies[0]!.path.startsWith("Notes/Plan (Gumply sync conflict ")).toBe(true);
       expect(copies[0]!.text).toBe("typed offline\n");
       expect(liveEvents(one.posted)).toContain("diverged");
-      expect((await outbox.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
+      // #wwhkyrpt: the prune write no longer holds the join; wait for the outbox file, not the event.
+      await expect.poll(async () => (await outbox.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
       await one.done();
     });
 
