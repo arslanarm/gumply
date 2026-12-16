@@ -8,8 +8,3 @@ export function liveReopenNeedsReload(loadedVersion: string, latestVersion: stri
   return latestVersion !== loadedVersion;
 }
 
-/** #89eck9ze: whether the disk body equals the page's body before the person's pending typing. */
-export function samePageBody(a: string, b: string): boolean {
-  const normalize = (text: string) => text.replace(/\r\n/g, "\n").trimEnd();
-  return normalize(a) === normalize(b);
-}
