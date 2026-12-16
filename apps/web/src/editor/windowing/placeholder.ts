@@ -36,6 +36,7 @@ export function createPlaceholderNodeView(
       return true;
     },
     ignoreMutation(mutation) {
+      if (mutation.type === "selection") return true;
       console.warn(`[gumply window] window_placeholder_mutation:${mutation.type}`);
       queueMicrotask(onMutation);
       return true;

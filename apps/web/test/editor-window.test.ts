@@ -1,10 +1,52 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Editor } from "@tiptap/core";
+import { Editor, Extension, Node, mergeAttributes } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { setupDom } from "./support/editor.js";
-import { BlockHeightCache, WINDOW_MARGIN_BLOCKS, WINDOW_PLACEHOLDER_CLASS, WINDOW_THRESHOLD_BLOCKS, Windowing, revealWindowIndex } from "../src/editor/windowing/index.js";
+import { BlockHeightCache, WINDOW_MARGIN_BLOCKS, WINDOW_PLACEHOLDER_CLASS, WINDOW_THRESHOLD_BLOCKS, Windowing, createPlaceholderNodeView, revealWindowIndex } from "../src/editor/windowing/index.js";
 import { captureAnchor, restoreAnchor, windowKey } from "../src/editor/windowing/window-plugin.js";
 import { SearchReveal, revealSearchMatch } from "../src/editor/search-reveal.js";
+
+let embedNodeViews = 0;
+const TestEmbed = Node.create({
+  name: "testEmbed",
+  group: "block",
+  atom: true,
+  parseHTML() {
+    return [{ tag: "div[data-test-embed]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", mergeAttributes(HTMLAttributes, { "data-test-embed": "" })];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      embedNodeViews += 1;
+      const dom = document.createElement("div");
+      dom.className = "test-embed";
+      dom.textContent = `EMBED ${String(node.attrs.label ?? "x")}`;
+      return { dom };
+    };
+  },
+});
+
+const WidgetDecorationExtension = Extension.create({
+  name: "testTopLevelWidget",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("testTopLevelWidget"),
+        props: {
+          decorations(state) {
+            return DecorationSet.create(state.doc, [
+              Decoration.widget(0, document.createElement("div"), { side: -1 }),
+            ]);
+          },
+        },
+      }),
+    ];
+  },
+});
 
 function blocks(count: number): string {
   return Array.from({ length: count }, (_, i) => `<p>Block ${i}</p>`).join("");
@@ -15,7 +57,7 @@ function mount(content: string, enabled = true): Editor {
   document.body.appendChild(element);
   return new Editor({
     element,
-    extensions: [StarterKit, SearchReveal, enabled ? Windowing.configure({ enabled: true }) : Windowing],
+    extensions: [StarterKit, TestEmbed, SearchReveal, enabled ? Windowing.configure({ enabled: true }) : Windowing],
     content,
   });
 }
@@ -45,6 +87,7 @@ describe("windowed editor rendering", () => {
       expect(editor.view.dom.children[0]!.tagName).toBe("P");
       expect(editor.view.dom.children[WINDOW_THRESHOLD_BLOCKS - 1]!.textContent).toBe(`Block ${WINDOW_THRESHOLD_BLOCKS - 1}`);
       expect(editor.state.doc.childCount).toBe(WINDOW_THRESHOLD_BLOCKS);
+      expect((editor.view.dom.children[0] as unknown as { pmViewDesc?: { spec?: unknown } }).pmViewDesc?.spec).toBeUndefined();
     } finally {
       editor.destroy();
     }
@@ -57,6 +100,7 @@ describe("windowed editor rendering", () => {
       expect(windowKey.getState(editor.state)?.active).toBe(false);
       expect(editor.view.dom.querySelectorAll(`.${WINDOW_PLACEHOLDER_CLASS}`).length).toBe(0);
       expect(editor.getText()).toContain(`Block ${WINDOW_THRESHOLD_BLOCKS - 2}`);
+      expect((editor.view.dom.children[0] as unknown as { pmViewDesc?: { spec?: unknown } }).pmViewDesc?.spec).toBeUndefined();
     } finally {
       editor.destroy();
     }
@@ -221,6 +265,75 @@ describe("windowed editor rendering", () => {
       revealWindowIndex(editor.view, 4000);
       expect(editor.view.dom.children[2]!.classList.contains(WINDOW_PLACEHOLDER_CLASS)).toBe(false);
       expect(editor.view.dom.children[1000]!.classList.contains(WINDOW_PLACEHOLDER_CLASS)).toBe(true);
+    } finally {
+      editor.destroy();
+    }
+  }, 30_000);
+
+  it("windows extension node views too: a code block and an embed past the window stay placeholders until revealed", () => {
+    embedNodeViews = 0;
+    const content = blocks(WINDOW_THRESHOLD_BLOCKS - 2) + '<div data-test-embed></div><pre><code>CODE FAR</code></pre>';
+    const editor = mount(content);
+    try {
+      expect(editor.state.doc.childCount).toBe(WINDOW_THRESHOLD_BLOCKS);
+      expect(editor.state.doc.child(WINDOW_THRESHOLD_BLOCKS - 2).type.name).toBe("testEmbed");
+      expect(editor.state.doc.child(WINDOW_THRESHOLD_BLOCKS - 1).textContent).toBe("CODE FAR");
+      expect(editor.view.dom.children[WINDOW_THRESHOLD_BLOCKS - 2]!.classList.contains(WINDOW_PLACEHOLDER_CLASS)).toBe(true);
+      expect(editor.view.dom.children[WINDOW_THRESHOLD_BLOCKS - 1]!.classList.contains(WINDOW_PLACEHOLDER_CLASS)).toBe(true);
+      expect(embedNodeViews).toBe(0);
+      revealWindowIndex(editor.view, WINDOW_THRESHOLD_BLOCKS - 1);
+      expect(embedNodeViews).toBe(1);
+      expect((editor.view.dom.children[WINDOW_THRESHOLD_BLOCKS - 2] as HTMLElement).className).toContain("test-embed");
+      expect(editor.view.dom.children[WINDOW_THRESHOLD_BLOCKS - 1]!.textContent).toContain("CODE FAR");
+    } finally {
+      editor.destroy();
+    }
+  }, 30_000);
+
+  it("ignores selection mutations in a placeholder with no log or refresh, and logs real mutations", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const editor = mount(blocks(WINDOW_THRESHOLD_BLOCKS));
+    try {
+      const node = editor.state.doc.child(WINDOW_THRESHOLD_BLOCKS - 1);
+      let refreshes = 0;
+      const placeholder = createPlaceholderNodeView(node, new BlockHeightCache(), () => { refreshes += 1; });
+      expect(placeholder.ignoreMutation!({ type: "selection" } as unknown as MutationRecord)).toBe(true);
+      expect(refreshes).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+      expect(placeholder.ignoreMutation!({ type: "childList" } as unknown as MutationRecord)).toBe(true);
+      expect(warn.mock.calls[0]?.[0]).toContain("window_placeholder_mutation:childList");
+      await Promise.resolve();
+      expect(refreshes).toBe(1);
+    } finally {
+      editor.destroy();
+    }
+  }, 30_000);
+
+  it("maps block indexes through nodeDOM, so a top-level widget decoration does not shift the window", () => {
+    const element = document.createElement("div");
+    document.body.appendChild(element);
+    const editor = new Editor({
+      element,
+      extensions: [StarterKit, WidgetDecorationExtension, Windowing.configure({ enabled: true })],
+      content: blocks(WINDOW_THRESHOLD_BLOCKS),
+    });
+    try {
+      // A top-level widget shifts view.dom.children, but nodeDOM(posOfIndex) still finds block 2.
+      const doc = editor.state.doc;
+      let pos = 0;
+      const domFor: HTMLElement[] = [];
+      for (let i = 0; i < doc.childCount; i += 1) {
+        const dom = editor.view.nodeDOM(pos);
+        if (!(dom instanceof HTMLElement)) throw new Error(`no DOM for block ${i}`);
+        domFor.push(dom);
+        pos += doc.child(i).nodeSize;
+      }
+      domFor.forEach((dom, i) => {
+        const top = (i - 2) * 200;
+        dom.getBoundingClientRect = () => ({ top, bottom: top + 200, left: 0, right: 100, width: 100, height: 200, x: 0, y: top, toJSON: () => ({}) } as DOMRect);
+      });
+      const scroll = { top: 0, bottom: 400, scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 400, left: 0, right: 100, width: 100, height: 400, x: 0, y: 0, toJSON: () => ({}) }) } as unknown as HTMLElement;
+      expect(captureAnchor(editor.view, scroll)?.index).toBe(2);
     } finally {
       editor.destroy();
     }

@@ -31,8 +31,6 @@ export interface WindowMeta {
 type NodeViewFactory = NodeViewConstructor;
 
 export interface WindowPluginOptions {
-  schema: Schema;
-  getNodeViews: () => Record<string, NodeViewFactory>;
   cache?: BlockHeightCache;
 }
 
@@ -97,15 +95,30 @@ function viewportBounds(scroll: HTMLElement | Window): { top: number; bottom: nu
 }
 
 function childRect(view: EditorView, index: number): DOMRect | null {
-  const child = view.dom.children[index] as HTMLElement | undefined;
-  return child ? child.getBoundingClientRect() : null;
+  if (index < 0 || index >= view.state.doc.childCount) return null;
+  try {
+    const node = view.nodeDOM(posOfIndex(view.state.doc, index));
+    return node instanceof HTMLElement ? node.getBoundingClientRect() : null;
+  } catch {
+    return null;
+  }
+}
+
+function childRectElement(view: EditorView, index: number): HTMLElement | null {
+  if (index < 0 || index >= view.state.doc.childCount) return null;
+  try {
+    const node = view.nodeDOM(posOfIndex(view.state.doc, index));
+    return node instanceof HTMLElement ? node : null;
+  } catch {
+    return null;
+  }
 }
 
 function visibleIndexRange(view: EditorView, scroll: HTMLElement | Window): { first: number; last: number } | null {
   const count = view.state.doc.childCount;
   if (count === 0) return null;
   const { top, bottom } = viewportBounds(scroll);
-  const limit = Math.min(count, view.dom.children.length);
+  const limit = count;
   if (limit === 0) return null;
   let lo = 0;
   let hi = limit;
@@ -186,15 +199,18 @@ function isPlaceholder(ctx: ModeContext): boolean {
 }
 
 function defaultNodeView(node: PMNode): NodeView {
-  const toDOM = node.type.spec.toDOM;
+  let current = node;
+  const toDOM = current.type.spec.toDOM;
   const rendered = toDOM
-    ? DOMSerializer.renderSpec(document, toDOM(node))
+    ? DOMSerializer.renderSpec(document, toDOM(current))
     : { dom: document.createElement("div"), contentDOM: document.createElement("div") };
   return {
     dom: rendered.dom,
     ...(rendered.contentDOM ? { contentDOM: rendered.contentDOM } : {}),
     update(next) {
-      return next.type === node.type && next.sameMarkup(node);
+      if (next.type !== current.type || !next.sameMarkup(current)) return false;
+      current = next;
+      return true;
     },
   };
 }
@@ -317,15 +333,25 @@ export function revealWindowIndex(view: EditorView, index: number): void {
   view.dispatch(view.state.tr.setMeta(windowKey, { from, to }));
 }
 
-function buildNodeViews(
+export function wrapNodeViews(
   schema: Schema,
-  getOriginals: () => Record<string, NodeViewFactory>,
+  originals: Record<string, NodeViewFactory>,
   cache: BlockHeightCache,
 ): Record<string, NodeViewFactory> {
   const result: Record<string, NodeViewFactory> = {};
   for (const name of Object.keys(schema.nodes)) {
-    result[name] = (node, view, getPos, decorations, innerDecorations) =>
-      makeWindowNodeView(node, view, getPos, decorations, innerDecorations, getOriginals()[name], cache) as NodeView;
+    const original = originals[name];
+    result[name] = ((node, view, getPos, decorations, innerDecorations) => {
+      const state = windowKey.getState(view.state);
+      if (!state?.active) {
+        // True no-op: below threshold or flag off returns the extension's own view (or undefined
+        // to let ProseMirror render natively).
+        return original
+          ? original(node, view, getPos, decorations, innerDecorations)
+          : (undefined as unknown as NodeView);
+      }
+      return makeWindowNodeView(node, view, getPos, decorations, innerDecorations, original, cache) as NodeView;
+    }) as NodeViewFactory;
   }
   return result;
 }
@@ -350,11 +376,6 @@ function allIndices(count: number): number[] {
 
 export function createWindowPlugin(options: WindowPluginOptions): Plugin<WindowState> {
   const cache = options.cache ?? new BlockHeightCache();
-  let originals: Record<string, NodeViewFactory> | null = null;
-  const getOriginals = () => {
-    if (!originals) originals = options.getNodeViews();
-    return originals;
-  };
 
   return new Plugin<WindowState>({
     key: windowKey,
@@ -418,7 +439,6 @@ export function createWindowPlugin(options: WindowPluginOptions): Plugin<WindowS
         }
         return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty;
       },
-      nodeViews: buildNodeViews(options.schema, getOriginals, cache),
     },
     view(editorView) {
       let scroll: HTMLElement | Window = scrollParent(editorView.dom);
@@ -468,10 +488,9 @@ export function createWindowPlugin(options: WindowPluginOptions): Plugin<WindowS
           observedEdges = [];
           return;
         }
-        const children = editorView.dom.children;
         const edges: Element[] = [];
-        const first = children[state.from];
-        const last = children[Math.min(children.length - 1, state.to - 1)];
+        const first = childRectElement(editorView, state.from);
+        const last = childRectElement(editorView, Math.min(editorView.state.doc.childCount - 1, state.to - 1));
         if (first) edges.push(first);
         if (last && last !== first) edges.push(last);
         observedEdges = edges;
@@ -491,6 +510,14 @@ export function createWindowPlugin(options: WindowPluginOptions): Plugin<WindowS
           }
           const prev = windowKey.getState(prevState);
           const current = windowKey.getState(view.state);
+          if (prev && current && prev.active !== current.active) {
+            // Crossing the threshold redraws once with the new native/windowed node views.
+            queueMicrotask(() => {
+              if (destroyed || view.isDestroyed) return;
+              const nodeViews = view.props.nodeViews;
+              if (nodeViews) view.setProps({ nodeViews: { ...nodeViews } });
+            });
+          }
           if (prev?.active && !current?.active) {
             cache.setWidth(0);
             schedule();
