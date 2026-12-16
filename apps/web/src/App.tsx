@@ -113,6 +113,7 @@ import { focusMainRegion, isFocusReturnTarget } from "./lib/focus-fallback.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { rememberedLivePageState } from "./editor/live/live-presence-core.js";
 import { pageReloadAllowed } from "./lib/live-reload.js";
+import { liveReopenNeedsReload } from "./lib/live-reopen-refresh.js";
 import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.js";
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
@@ -1317,25 +1318,34 @@ export function App() {
     const id = selectedRef.current;
     const loaded = pageRef.current;
     if (!id || !loaded || loaded.id !== id) return false;
+    const logFailure = (code: string) => console.warn(`[gumply live] live_reopen_save_failed:${code}`);
     let list: PageMeta[];
     try {
       list = await api.listPages();
-    } catch {
+    } catch (error) {
+      logFailure((error as { code?: unknown } | null)?.code as string ?? "refresh_failed");
       return false;
     }
     const meta = list.find((item) => item.id === id);
     if (!meta) return false;
-    if (meta.updated > loaded.updated) {
-      if (documentControls()?.isDirty()) return false;
-      const active = document.activeElement;
-      restoreSelection.current =
-        active instanceof HTMLElement && active.closest('[data-testid="editor-content"]')
-          ? (editorControls.current?.getSelection() ?? null)
-          : null;
-      requestPageReload();
-      return false;
+    if (!liveReopenNeedsReload(loaded.updated, meta.updated)) return true;
+    // Disk has a newer version (the other device's end commit) and the person has unsaved edits:
+    // never bypass the outside-change check (no adopt/keep-mine/text compare). Let B's normal save
+    // go out with its real expectedUpdated; it hits 409 and the usual changed-elsewhere prompt lets
+    // the person choose Reload or Keep mine. No reopen while dirty; a reload may already be pending.
+    const controls = documentControls();
+    if (controls?.isDirty()) return false;
+    if (controls?.freeze) {
+      controls.freeze();
+      reloadFrozen.current = { id, controls };
     }
-    return true;
+    const active = document.activeElement;
+    restoreSelection.current =
+      active instanceof HTMLElement && active.closest('[data-testid="editor-content"]')
+        ? (editorControls.current?.getSelection() ?? null)
+        : null;
+    requestPageReload();
+    return false;
   }, [requestPageReload]);
 
   // Initial load: the server seeds a fresh vault; open its Welcome page once.
