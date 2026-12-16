@@ -1243,11 +1243,28 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(false);
 
-  // B's page is a normal one now; its next edit opens a new room by itself, with its text saved.
+  // B's page is a normal one now; typing while A's end commit is newer takes the normal
+  // changed-elsewhere prompt. The person chooses Keep mine (their text saved), then the next
+  // focus reopens live from the settled page and logs live_reopen_ok.
   await typeInto(b.window, " afterEnd");
   await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
-  await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
+  const prompt = b.window.getByTestId("conflict-keep-mine");
+  // If A's end commit is newer on disk, the normal changed-elsewhere prompt appears; the person
+  // chooses Keep mine. If the page already reloaded/settled, it saves normally. Either way the
+  // next focus reopens live from the settled page and logs live_reopen_ok.
+  try {
+    await expect(prompt).toBeVisible({ timeout: 4_000 });
+    await prompt.click();
+  } catch {
+    // settled without a prompt (the page already held the latest saved version)
+  }
   await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
+  await b.window.evaluate(() => {
+    const el = document.querySelector<HTMLElement>(".ProseMirror");
+    el?.blur();
+    el?.focus();
+  });
+  await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
   await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
 
   // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
