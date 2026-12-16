@@ -1256,7 +1256,7 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
-test("#89eck9ze: after a room ends, an edit typed right away and the other device's end-commit tag are both kept", async () => {
+test("#89eck9ze: after a room ends, an edit typed right away merges with the other device's end-commit tag, no prompt", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await openLivePage("AfterEnd");
   const other = join(b.vault, "AfterEnd 0.md");
@@ -1277,33 +1277,74 @@ test("#89eck9ze: after a room ends, an edit typed right away and the other devic
   await expect(editor(b.window)).toContainText("fromA", { timeout: 30_000 });
   await openPage(a.window, "AfterEnd 1");
   await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
-
-  // A second outside change lands in the file's body too (as if A edited after the room ended)
-  // while B is about to type: B's save must not silently overwrite it. No wait for the poll here:
-  // B must still be on the old page, dirty, when the reopen asks for the latest state.
   await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
-  writeFileSync(other, readFileSync(other, "utf8").replace("Second line. fromA", "Second line. fromA A-after-end"));
 
-  // B types at once, before its open page has reloaded the newer file. Keep mine preserves B's
-  // text in the file and A's newer body + tag in a conflict backup: both survive, nothing silent.
+  // B types at once, before its open page has reloaded A's commit. Only the property moved on
+  // disk, so the normal save starts from the newer version and merges with no prompt.
   await typeInto(b.window, " rightAfter");
-  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
   await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
-  // Both bodies survive: either B's Keep mine kept A's newer version in .gumply/conflicts, or
-  // the page reloaded/merged the newer body before B saved its text.
-  await expect.poll(() => {
-    const diskText = readFileSync(other, "utf8");
-    const dir = join(b.vault, ".gumply", "conflicts");
-    const backupText = existsSync(dir)
-      ? readdirSync(dir).filter((name) => name.endsWith(".md")).map((name) => readFileSync(join(dir, name), "utf8")).join("\n")
-      : "";
-    return diskText.includes("rightAfter") && (diskText.includes("A-after-end") || backupText.includes("A-after-end"));
-  }, { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
   await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
-  await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
-  await expect(editor(b.window)).toContainText("rightAfter", { timeout: 30_000 });
+  await expect(editor(b.window)).toContainText("Second line. fromA rightAfter", { timeout: 30_000 });
+  await expect(b.window.getByTestId("conflict-keep-mine")).toHaveCount(0);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("#89eck9ze body variant: A's post-end body change and B's typing survive (merge or prompt), never overwritten unseen", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("AfterBody");
+  const other = join(b.vault, "AfterBody 0.md");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  const tagged = /^tags:(\n\s*- new| \[new\])$/m;
+  if (await a.window.getByTestId("property-value-tags").count() === 0) {
+    await a.window.getByTestId("property-add").click();
+    await a.window.getByTestId("property-add-input").fill("tags");
+    await a.window.getByTestId("property-add-input").press("Enter");
+  }
+  const tags = a.window.getByTestId("property-value-tags").locator("input");
+  await tags.fill("new");
+  await tags.press("Enter");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toMatch(tagged);
+
+  await typeInto(a.window, " fromA");
+  await expect(editor(b.window)).toContainText("fromA", { timeout: 30_000 });
+  await openPage(a.window, "AfterBody 1");
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
+
+  // A changes the body on A's device after the room ended; sync brings it to B's disk.
+  writeFileSync(file, readFileSync(file, "utf8").replace("Second line. fromA", "Second line. fromA A-after-end"));
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000, intervals: [50] }).toContain("A-after-end");
+  await typeInto(b.window, " rightAfter");
+
+  const prompt = b.window.getByTestId("conflict-keep-mine");
+  let outcome: "prompt" | "merged" | "wait" = "wait";
+  await expect.poll(async () => {
+    if (await prompt.isVisible().catch(() => false)) { outcome = "prompt"; return outcome; }
+    const text = readFileSync(other, "utf8");
+    if (text.includes("rightAfter") && text.includes("A-after-end")) { outcome = "merged"; return outcome; }
+    return "wait";
+  }, { timeout: 60_000 }).not.toBe("wait");
+
+  console.log(`[89eck9ze] body variant outcome=${outcome}`);
+  if (outcome === "prompt") {
+    // Neither text is lost or overwritten unseen: B's page still has its typing, disk has A's.
+    await expect(editor(b.window)).toContainText("rightAfter");
+    expect(readFileSync(other, "utf8")).toContain("A-after-end");
+    // The person chooses Keep mine themselves; A's version is kept in the local conflict backup.
+    await prompt.click();
+    await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
+    const dir = join(b.vault, ".gumply", "conflicts");
+    await expect.poll(() => existsSync(dir) && readdirSync(dir).some((name) => readFileSync(join(dir, name), "utf8").includes("A-after-end")), { timeout: 30_000 }).toBe(true);
+    // B's saved text reaches A (directly or as a visible conflict copy).
+    await expect.poll(() => readFileSync(file, "utf8").includes("rightAfter")
+      || readdirSync(a.vault).some((name) => /sync conflict/i.test(name) && readFileSync(join(a.vault, name), "utf8").includes("rightAfter")), { timeout: 60_000 }).toBe(true);
+  } else {
+    await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
+    await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
+    await expect(b.window.getByTestId("conflict-keep-mine")).toHaveCount(0);
+  }
 });
 
 test("#4qkzg8zp: what is typed right after opening a live page is kept", async () => {

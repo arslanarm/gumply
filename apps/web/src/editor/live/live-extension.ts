@@ -206,7 +206,7 @@ export interface LiveExtensionOptions {
    * True when the page now holds the latest saved state; false when a reload/refresh is pending
    * or failed (do not reopen from the stale live doc).
    */
-  refreshBeforeReopen?: () => Promise<boolean>;
+  refreshBeforeReopen?: (baseText?: string) => Promise<boolean>;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -709,6 +709,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             expectedSession = null;
             joined = false;
             needsRefresh = true;
+            endedBaseText = editorText();
             state();
             emitPageState();
           } else {
@@ -820,6 +821,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       /** Set when a room ends: the next reopen must load the latest saved state first. */
       let needsRefresh = false;
+      /** The page's text when the room ended (before any typing); compares against disk body. */
+      let endedBaseText: string | null = null;
       let openAttempts = 0;
       let lastAttemptAt = -Infinity;
       type StartOutcome = "live" | "retry" | "retry-ready" | "done";
@@ -864,7 +867,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // reload destroys this editor; a failed refresh waits for main's ready.
           let fresh = true;
           if (needsRefresh) {
-            fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
+            fresh = await (options.refreshBeforeReopen?.(endedBaseText ?? undefined) ?? Promise.resolve(true)).catch(() => false);
             if (disposed || sessionEnded) {
               fresh = false;
               outcome = "done";
@@ -1072,6 +1075,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           state();
           active = true;
           needsRefresh = false;
+          endedBaseText = null;
           openAttempts = 0;
           lastAttemptAt = -Infinity;
           clearUnavailable();

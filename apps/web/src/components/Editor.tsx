@@ -151,6 +151,8 @@ export interface EditorControls {
   applyOwnRewrite: (written: string, updated: string, from: string | undefined) => Promise<boolean>;
   /** Force-save the current buffer after a conflict ("Keep mine"). */
   keepMine: () => Promise<void>;
+  /** #89eck9ze: the disk body is unchanged (only properties/title moved); save from that version. */
+  mergePropertiesVersion: (version: string) => void;
   /**
    * The file was recreated from this buffer (Restore page): adopt its version
    * and save anything still pending against it, without a remount.
@@ -1394,6 +1396,7 @@ export function Editor({
         forceRef.current = true;
         await autosave.retry();
       },
+      mergePropertiesVersion: (version) => { versionRef.current = version; },
       adoptRecreatedFile: async (id: string, updated: string) => {
         // Set both now: App's state update for them renders later.
         pageIdRef.current = id;

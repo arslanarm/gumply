@@ -113,7 +113,7 @@ import { focusMainRegion, isFocusReturnTarget } from "./lib/focus-fallback.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { rememberedLivePageState } from "./editor/live/live-presence-core.js";
 import { pageReloadAllowed } from "./lib/live-reload.js";
-import { liveReopenNeedsReload } from "./lib/live-reopen-refresh.js";
+import { liveReopenNeedsReload, samePageBody } from "./lib/live-reopen-refresh.js";
 import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.js";
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
@@ -1314,30 +1314,40 @@ export function App() {
    * If disk has a newer version, reload/remount the page (the old editor then doesn't reopen);
    * otherwise the page already matches disk.
    */
-  const refreshBeforeLiveReopen = useCallback(async (): Promise<boolean> => {
+  const refreshBeforeLiveReopen = useCallback(async (baseText?: string): Promise<boolean> => {
     const id = selectedRef.current;
     const loaded = pageRef.current;
     if (!id || !loaded || loaded.id !== id) return false;
+    const logFailure = (code: string) => console.warn(`[gumply live] live_reopen_save_failed:${code}`);
     let list: PageMeta[];
     try {
       list = await api.listPages();
-    } catch {
+    } catch (error) {
+      logFailure((error as { code?: unknown } | null)?.code as string ?? "refresh_failed");
       return false;
     }
     const meta = list.find((item) => item.id === id);
     if (!meta) return false;
     if (!liveReopenNeedsReload(loaded.updated, meta.updated)) return true;
-    // Disk has a newer version (the other device's end commit). If the person typed meanwhile,
-    // never bypass the outside-change check: Keep mine force-saves B's buffer while the server
-    // keeps the disk version byte-exact in `.gumply/conflicts/` (no silent overwrite / no loss).
+    // Disk has a newer version (the other device's end commit). If the person has unsaved edits:
+    // - only properties/title moved on disk (body equals the room's end text): safe to save B's
+    //   body from the new version (the server keeps the disk's properties) — a real merge;
+    // - the body differs too: do NOT bypass the outside-change check (no adopt/keep-mine). The
+    //   normal save meets 409 and the person sees "changed on disk — Reload or Keep mine".
     const controls = documentControls();
     if (controls?.isDirty()) {
+      let latest: Awaited<ReturnType<typeof api.getPage>>;
       try {
-        await controls.keepMine();
-      } catch {
+        latest = await api.getPage(id);
+      } catch (error) {
+        logFailure((error as { code?: unknown } | null)?.code as string ?? "refresh_failed");
         return false;
       }
-      return true;
+      if (baseText !== undefined && samePageBody(latest.content, baseText)) {
+        editorControls.current?.mergePropertiesVersion(meta.updated);
+        return true;
+      }
+      return false;
     }
     if (controls?.freeze) {
       controls.freeze();
