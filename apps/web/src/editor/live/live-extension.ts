@@ -862,6 +862,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // reload destroys this editor; a failed refresh waits for main's ready.
           let fresh = true;
           if (needsRefresh) {
+            // A deferred refresh waits the same 5 s as an open retry, so staying dirty while the
+            // changed-elsewhere prompt is up does not list pages on every keystroke. This does not
+            // count toward openAttempts: it is not an open attempt.
+            lastAttemptAt = Date.now();
             fresh = await (options.refreshBeforeReopen?.() ?? Promise.resolve(true)).catch(() => false);
             if (disposed || sessionEnded) {
               fresh = false;
