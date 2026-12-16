@@ -7,4 +7,3 @@
 export function liveReopenNeedsReload(loadedVersion: string, latestVersion: string): boolean {
   return latestVersion !== loadedVersion;
 }
-
