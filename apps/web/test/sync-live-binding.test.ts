@@ -2255,6 +2255,70 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
+    it("#hsy5b3qi: ended + dirty + newer disk backs off refresh to once per 5 s and never reopens while dirty", async () => {
+      fakeClock();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let listener: ((event: LiveEvent) => void) | null = null;
+      let opens = 0;
+      let refreshCalls = 0;
+      let dirty = false;
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${++opens}`, role: "seed" }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({
+          pageId: "r",
+          path: "r.md",
+          kind: "page",
+          bridge,
+          flushSaves: async () => { dirty = false; return true; },
+          refreshBeforeReopen: async () => { refreshCalls += 1; return !dirty; },
+        }),
+      ]);
+      editor.on("update", ({ transaction }) => { if (transaction.docChanged) dirty = true; });
+      try {
+        await tick();
+        expect(opens).toBe(1);
+        listener!({ event: "ended" });
+        await tick();
+        // Several edits and a focus within the first 5 s coalesce into one refresh.
+        typeAtEnd(editor, " one");
+        await tick();
+        expect(refreshCalls).toBe(1);
+        typeAtEnd(editor, " two");
+        await tick(100);
+        typeAtEnd(editor, " three");
+        await tick(100);
+        focusEditor(editor);
+        await tick();
+        expect(refreshCalls).toBe(1);
+        expect(opens).toBe(1);
+        // Still dirty at the next 5 s slot: one more refresh, still no reopen.
+        await tick(RETRY_BACKOFF_MS - 200);
+        expect(refreshCalls).toBe(2);
+        expect(opens).toBe(1);
+        const logs = warn.mock.calls.map((call) => String(call[0]));
+        expect(logs.filter((line) => line.startsWith("[live] live_reopen_wait_refresh"))).toHaveLength(2);
+        expect(logs.some((line) => line === "[live] live_reopen")).toBe(false);
+        // Once clean, the next 5 s slot reopens and logs live_reopen_ok.
+        dirty = false;
+        focusEditor(editor);
+        await tick(RETRY_BACKOFF_MS);
+        await tick();
+        expect(opens).toBe(2);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_reopen_ok");
+      } finally {
+        editor.destroy();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
     it("#icrzufn7: after its room ended, the page rejoins on the next edit", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       let listener: ((event: LiveEvent) => void) | null = null;

@@ -1236,12 +1236,27 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   const bStates = await recordLiveStates(b.window);
   const bLog = join(b.userData, "logs", "main.log");
   const bLogged = (code: string) => () => (existsSync(bLog) ? readFileSync(bLog, "utf8").includes(code) : false);
-  // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
+  const tagged = /^tags:(\n\s*- new| \[new\])$/m;
+  // A tags the page and makes the last edit, then leaves the page: its close ends the room
+  // while B is still on it, and the end commit changes both the tag and the body on disk.
+  if (await a.window.getByTestId("property-value-tags").count() === 0) {
+    await a.window.getByTestId("property-add").click();
+    await a.window.getByTestId("property-add-input").fill("tags");
+    await a.window.getByTestId("property-add-input").press("Enter");
+  }
+  const tags = a.window.getByTestId("property-value-tags").locator("input");
+  await tags.fill("new");
+  await tags.press("Enter");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toMatch(tagged);
   await typeInto(a.window, " fromA");
   await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
   await openPage(a.window, "Rejoin 1");
   await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(false);
+
+  // A's end commit with the new tag lands on B's disk before B types.
+  const bFile = join(b.vault, "Rejoin 0.md");
+  await expect.poll(() => readFileSync(bFile, "utf8"), { timeout: 60_000 }).toMatch(tagged);
 
   // B's page is a normal one now; typing while A's end commit is newer takes the normal
   // changed-elsewhere prompt. The person chooses Keep mine (their text saved), then the next
@@ -1249,16 +1264,10 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await typeInto(b.window, " afterEnd");
   await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
   const prompt = b.window.getByTestId("conflict-keep-mine");
-  // If A's end commit is newer on disk, the normal changed-elsewhere prompt appears; the person
-  // chooses Keep mine. If the page already reloaded/settled, it saves normally. Either way the
-  // next focus reopens live from the settled page and logs live_reopen_ok.
-  try {
-    await expect(prompt).toBeVisible({ timeout: 4_000 });
-    await prompt.click();
-  } catch {
-    // settled without a prompt (the page already held the latest saved version)
-  }
-  await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
+  await expect(prompt).toBeVisible({ timeout: 30_000 });
+  console.log("[icrzufn7] rejoin outcome=prompt");
+  await prompt.click();
+  await expect.poll(() => readFileSync(bFile, "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
   await b.window.evaluate(() => {
     const el = document.querySelector<HTMLElement>(".ProseMirror");
     el?.blur();
@@ -1308,6 +1317,7 @@ test("#89eck9ze: after a room ends, typing right away shows the changed-elsewher
   await expect(editor(b.window)).toContainText("Second line. fromA rightAfter", { timeout: 30_000 });
   // The person has not chosen: both texts are still intact on both devices. Settle the prompt
   // with Reload so the test leaves no unsaved dialog (the choice itself is not under test here).
+  // Cleanup only: Reload discards B's rightAfter from B's editor by design.
   expect(readFileSync(file, "utf8")).toContain("fromA");
   await b.window.getByTestId("conflict-reload").click();
   await expect(prompt).toHaveCount(0, { timeout: 30_000 });
@@ -1352,7 +1362,7 @@ test("#89eck9ze body variant: A's post-end body comes through sync; typing shows
   await expect(editor(b.window)).toContainText("rightAfter", { timeout: 10_000 });
   // The person has not chosen: B's typing stays in B's editor and A's after-end body+tag is still
   // in both A's and B's files. Settle with Reload so no unsaved dialog is left behind; the choice
-  // itself is not under test here.
+  // itself is not under test here. Cleanup only: Reload discards B's rightAfter by design.
   expect(readFileSync(other, "utf8")).toMatch(tagged);
   expect(readFileSync(file, "utf8")).toMatch(tagged);
   await b.window.getByTestId("conflict-reload").click();
