@@ -12,6 +12,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { scrollBehavior } from "../lib/motion.js";
+import { revealWindowIndex } from "./windowing/index.js";
 
 /** How long the highlight stays in the document before it is removed. */
 export const SEARCH_REVEAL_MS = 2000;
@@ -66,6 +67,12 @@ export function findRevealRange(doc: ProseMirrorNode, query: string): RevealRang
 export function revealSearchMatch(editor: Editor, query: string): boolean {
   const match = findRevealRange(editor.state.doc, query);
   if (!match) return false;
+
+  // #4ynb2s8t: bring the target's top-level block into the rendered window before
+  // domAtPos/scrollIntoView; off-window blocks are placeholders with no content DOM.
+  const $match = editor.state.doc.resolve(match.from);
+  const blockIndex = $match.depth > 0 ? $match.index(0) : 0;
+  revealWindowIndex(editor.view, blockIndex);
 
   const transaction = editor.state.tr
     .setSelection(TextSelection.create(editor.state.doc, match.from))
