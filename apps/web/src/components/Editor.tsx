@@ -79,6 +79,7 @@ import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.j
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
+import { Windowing } from "../editor/windowing/index.js";
 import { LiveUnavailableNote } from "../editor/live/LiveUnavailableNote.js";
 import { ReloadFreeze, setReloadFrozen } from "../editor/reload-freeze.js";
 import { carryLivePage, rememberedLivePageState } from "../editor/live/live-presence-core.js";
@@ -1082,6 +1083,7 @@ export function Editor({
       slashExtension,
       wikiLinkExtension,
       emojiExtension,
+      Windowing,
       BlockEditing,
       ListTabKeys,
       KeepTabInPage,

@@ -46,6 +46,7 @@ import {
 import { shapeHit, shapePoints } from "./page-ink-shape.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
+import { WINDOW_PLACEHOLDER_CLASS } from "../editor/windowing/index.js";
 
 type InkMode = "off" | "pen" | "eraser" | "shape";
 
@@ -338,7 +339,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         dom = null;
       }
       let block: InkBlock | null = null;
-      if (dom instanceof HTMLElement) {
+      if (dom instanceof HTMLElement && !dom.classList.contains(WINDOW_PLACEHOLDER_CLASS)) {
         const rect = dom.getBoundingClientRect();
         // The saved anchor caps block text at 200: compare the same thing.
         block = { left: rect.left - layerRect.left, top: rect.top - layerRect.top, text: anchorText(doc.child(index)) };
@@ -347,11 +348,20 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       return block;
     };
     const next = new Map<string, InkBlock>();
+    const unmeasured = new Set<string>();
     for (const [id, index] of indices) {
       const block = measure(index);
       if (block) next.set(id, block);
+      else unmeasured.add(id);
     }
-    setStrokeBlocks((previous) => (sameStrokeBlocks(previous, next) ? previous : next));
+    // #4ynb2s8t: a placeholder block has no layout to measure; keep its last known
+    // position (or leave it unanchored) instead of placing ink from placeholder height.
+    setStrokeBlocks((previous) => {
+      const merged = new Map(previous);
+      for (const id of [...merged.keys()]) if (!indices.has(id)) merged.delete(id);
+      for (const [id, block] of next) merged.set(id, block);
+      return sameStrokeBlocks(previous, merged) ? previous : merged;
+    });
 
     // Text-range strokes follow their first character's line box.
     const deltas = new Map<string, [number, number]>();
@@ -359,7 +369,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       const range = stroke.range;
       if (!range || range.from === undefined || range.to === undefined || range.charX === undefined || range.charY === undefined) continue;
       const index = indices.get(stroke.id);
-      if (index === undefined) continue;
+      if (index === undefined || unmeasured.has(stroke.id)) continue;
       try {
         const start = starts.get(index) ?? startOfChild(doc, index);
         const coords = current.view.coordsAtPos(pmPosForOffset(doc, start, range.from));
