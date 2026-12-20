@@ -7,8 +7,9 @@ import { E2E_VAULT } from './support/env';
 /**
  * #ups4ikpj (D22): a database view's own save that meets a changed file
  * (Obsidian, sync, a restore) keeps the user's change and asks, as pages do:
- * Keep mine writes it (the disk version is kept in .gumply/conflicts/), Reload
- * shows the file as it is now. Before, the change was dropped.
+ * Keep mine writes it (the disk version is kept as a visible synced conflict copy
+ * beside the file, plus the local .gumply/conflicts/ backup), Reload shows the
+ * file as it is now. Before, the change was dropped.
  */
 
 const read = (relative: string) => fs.readFile(path.join(E2E_VAULT, relative), 'utf8');
@@ -74,6 +75,14 @@ async function conflictBackups(): Promise<string[]> {
   return found;
 }
 
+/** The visible synced sibling copies of a base/board/page (not the hidden `.gumply` backup). */
+async function visibleConflictCopies(folder: string, stem: string, extension: string): Promise<string[]> {
+  const dir = path.join(E2E_VAULT, folder);
+  return (await fs.readdir(dir).catch(() => [] as string[]))
+    .filter((name) => name.startsWith(`${stem} (Gumply sync conflict `) && name.endsWith(extension))
+    .sort();
+}
+
 async function changeCardSize(page: Page) {
   await page.getByTestId('base-settings-button').click();
   await page.getByTestId('base-setting-cardSize').fill('300');
@@ -96,6 +105,12 @@ test.describe('a database view save meets a changed file (#ups4ikpj, D22)', () =
     await expect(status).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
     // The user's config, and every key neither side changed byte for byte (D37).
     expect(await read('Work/Tasks.base')).toBe(MINE);
+    // Exactly one visible synced sibling copy holds the overwritten version, named in the toast;
+    // the hidden local backup stays too.
+    await expect.poll(async () => (await visibleConflictCopies('Work', 'Tasks', '.base')).length).toBe(1);
+    const [visible] = await visibleConflictCopies('Work', 'Tasks', '.base');
+    expect(await read(`Work/${visible}`)).toBe(OUTSIDE);
+    await expect(page.getByTestId('undo-toast')).toContainText(visible!);
     expect(await conflictBackups()).toContain(OUTSIDE);
   });
 
@@ -215,8 +230,13 @@ test.describe('a database view save meets a changed file (#ups4ikpj, D22)', () =
 
     await embed.getByTestId('base-conflict-keep-mine').click();
     await expect(ask).toHaveCount(0);
-    await expect(embed.getByTestId('base-conflict-kept')).toContainText('.gumply/conflicts/');
+    await expect.poll(async () => (await visibleConflictCopies('Work', 'Tasks', '.base')).length).toBe(1);
+    const [visible] = await visibleConflictCopies('Work', 'Tasks', '.base');
+    const kept = embed.getByTestId('base-conflict-kept');
+    await expect(kept).toContainText(visible!);
+    await expect(kept).not.toContainText('.gumply/conflicts/');
     await expect.poll(() => read('Work/Tasks.base')).toBe(MINE);
+    expect(await read(`Work/${visible}`)).toBe(OUTSIDE);
     expect(await conflictBackups()).toContain(OUTSIDE);
     // Focus stays in the view, not on <body>.
     expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);

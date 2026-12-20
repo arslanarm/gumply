@@ -381,6 +381,11 @@ test.describe('whiteboards in the app (W2a)', () => {
     expect(dot.width).toBeLessThanOrEqual(12);
   });
 
+  /** Visible synced sibling conflict copies of a board (not the hidden .gumply backup). */
+  function visibleConflictCopies(stem: string, extension: string) {
+    return readdirSync(E2E_VAULT).filter((name) => name.startsWith(`${stem} (Gumply sync conflict `) && name.endsWith(extension));
+  }
+
   /** Another app (Obsidian, git) appends a node to the board's file on disk. */
   function outsideEdit(file: string, nodeId: string) {
     const target = path.join(E2E_VAULT, file);
@@ -412,7 +417,13 @@ test.describe('whiteboards in the app (W2a)', () => {
     await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved');
     const saved = await getBoard(request, board.meta.id);
     expect(saved.board.nodes.find((node) => node.id === 'a0a0a0a0a0a0a0a0')?.text).toBe('Start here TYPED123 more words');
-    // D22: the outside version replaced by Keep mine is kept in .gumply/conflicts/.
+    // D22 + #9gq4f5u7: the outside version replaced by Keep mine is a visible synced sibling copy
+    // beside the board (and still the hidden .gumply/conflicts/ backup).
+    const visible = visibleConflictCopies('Race', '.canvas');
+    expect(visible).toHaveLength(1);
+    const visibleText = readFileSync(path.join(E2E_VAULT, visible[0]!), 'utf8');
+    expect(visibleText).toContain('Added outside');
+    expect(visibleText).not.toContain('TYPED123');
     const conflicts = path.join(E2E_VAULT, '.gumply', 'conflicts');
     expect(existsSync(conflicts)).toBe(true);
     const backups = readdirSync(conflicts).filter((name) => name.startsWith('Race') && name.endsWith('.canvas'));
@@ -447,6 +458,9 @@ test.describe('whiteboards in the app (W2a)', () => {
     await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved');
     const saved = await getBoard(request, board.meta.id);
     expect((saved.board.nodes.find((node) => node.id === 'd0d0d0d0d0d0d0d0') as unknown as { x: number }).x).toBeGreaterThan(100);
+    const copies = visibleConflictCopies('Drag race', '.canvas');
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(path.join(E2E_VAULT, copies[0]!), 'utf8')).toContain('Added outside');
   });
 
   test('a held drag of a big selection (group-drag fast path) also survives an outside change (#r6biyzx6)', async ({
@@ -491,6 +505,9 @@ test.describe('whiteboards in the app (W2a)', () => {
     const saved = await getBoard(request, board.meta.id);
     const first = saved.board.nodes.find((node) => node.id === ids[0]) as unknown as { x: number };
     expect(first.x).toBeGreaterThan(50);
+    const copies = visibleConflictCopies('Group race', '.canvas');
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(path.join(E2E_VAULT, copies[0]!), 'utf8')).toContain('Added outside');
   });
 
   for (const theme of ['light', 'dark'] as const) {

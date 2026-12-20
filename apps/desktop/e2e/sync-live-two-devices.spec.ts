@@ -1268,6 +1268,16 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   console.log("[icrzufn7] rejoin outcome=prompt");
   await prompt.click();
   await expect.poll(() => readFileSync(bFile, "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
+  // The overwritten disk version (A's end commit) is kept as one visible synced conflict copy on
+  // B, while B's page keeps the text the person chose to keep.
+  await expect.poll(() => conflictCopies(b.vault).length, { timeout: 30_000 }).toBe(1);
+  const [keptCopy] = conflictCopies(b.vault);
+  expect(keptCopy).toMatch(/^Rejoin 0 \(Gumply sync conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/);
+  const overwritten = readFileSync(join(b.vault, keptCopy!), "utf8");
+  expect(overwritten).toMatch(tagged);
+  expect(overwritten).toContain("Second line. fromA");
+  expect(overwritten).not.toContain("afterEnd");
+  expect(readFileSync(bFile, "utf8")).toContain("Second line. fromA afterEnd");
   await b.window.evaluate(() => {
     const el = document.querySelector<HTMLElement>(".ProseMirror");
     el?.blur();
@@ -1276,10 +1286,14 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
   await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
 
-  // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
+  // B leaves: its room commits the new text; A syncs the page and the visible copy, keeping both
+  // versions reachable and one copy on each device.
   await openPage(b.window, "Rejoin 1");
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("Second line. fromA afterEnd");
-  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+  await expect.poll(() => conflictCopies(a.vault), { timeout: 120_000 }).toEqual([keptCopy!]);
+  expect(conflictCopies(b.vault)).toEqual([keptCopy!]);
+  expect(readFileSync(join(a.vault, keptCopy!), "utf8")).toBe(overwritten);
+  expect(readFileSync(bFile, "utf8")).toContain("Second line. fromA afterEnd");
 });
 
 test("#89eck9ze: after a room ends, typing right away shows the changed-elsewhere prompt and overwrites nothing", async () => {
