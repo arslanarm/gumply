@@ -5,7 +5,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 ## Unreleased
 
 **Fixed**
-- **Keep mine: the other device's version is now saved as a visible “Gumply sync conflict” copy beside the page, board or database, and syncs to your other devices.** The hidden backup in `.gumply/conflicts/` is still kept. If the copy can't be written, Keep mine doesn't overwrite the file and tells you the save failed.
+- **Keep mine: the other device's version is now saved as a visible “Gumply sync conflict” copy beside the page, board or database, and syncs to your other devices.** The hidden backup in `.gumply/conflicts/` is still kept. If the copy can't be written, Keep mine doesn't overwrite the file and shows a message explaining that the other version's copy failed.
 
 ## 1.1.0-rc.15: shared vaults, live editing that starts reliably, and quicker typing on long pages (2026-12-15)
 

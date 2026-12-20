@@ -26,6 +26,7 @@ import { parseCsv, type PastedRow } from "./paste.js";
 import type { PreviewResult } from "./PastePreview.js";
 import { registerSaver } from "../lib/pending-saves.js";
 import { layoutKey } from "../lib/shortcuts.js";
+import { saveErrorReason } from "../lib/save-errors.js";
 import type { SaveState } from "../editor/autosave.js";
 import "./bases.css";
 
@@ -47,6 +48,7 @@ function layoutIcon(type: string): IconName {
 }
 
 function errorText(error: unknown): string {
+  if (saveErrorReason(error) === "conflictCopyFailed") return translate("save.copyFailedTitle");
   return error instanceof Error ? error.message : String(error);
 }
 

@@ -68,6 +68,7 @@ import { databaseDeleteAsk, deleteSubPageCount, focusAfterDelete, folderContents
 import { chooseLandingPage } from "./lib/first-run.js";
 import { errorMessage, isNotFound, serverDownMessage } from "./lib/errors.js";
 import { freshRetrySchedule, takeRetry } from "./lib/save-retry.js";
+import { saveErrorReason as saveErrorFor, type SaveErrorReason } from "./lib/save-errors.js";
 import { moveToastMessage } from "./lib/move.js";
 import { openPageNeedsReload, reloadDecision, type ReloadKind } from "./lib/rename.js";
 import { OwnSaves } from "./lib/own-saves.js";
@@ -367,10 +368,10 @@ export function App() {
   const [pageReload, setPageReload] = useState(0);
   const [editorRevision, setEditorRevision] = useState(0);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  /** #bajn9rna: why the last save failed, when it's one the status names (a read-only file: 423). */
-  const [saveErrorReason, setSaveErrorReason] = useState<"readOnly" | null>(null);
+  /** #bajn9rna / #t8kz5pv7: why the last save failed, when the status has a dedicated message. */
+  const [saveErrorReason, setSaveErrorReason] = useState<SaveErrorReason | null>(null);
   const handleSaveError = useCallback((error: unknown) => {
-    setSaveErrorReason(error instanceof ApiRequestError && error.status === 423 ? "readOnly" : null);
+    setSaveErrorReason(saveErrorFor(error));
   }, []);
   // #2xx3uae4: read by the poll; the retry schedule starts over once saves work again.
   const saveStateRef = useRef<SaveState>("idle");
