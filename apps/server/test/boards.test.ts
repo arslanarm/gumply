@@ -210,7 +210,7 @@ describe("saving, renaming and deleting boards", () => {
     await writeFile(join(dir, "Map.canvas"), canvasFile({ nodes: [text("x", "From Obsidian")], edges: [] }));
     await expect(store.updateBoard("Map.canvas", { board: loaded.board, expectedUpdated: loaded.meta.updated })).rejects.toMatchObject({ status: 409 });
     const forced = await store.updateBoard("Map.canvas", { board: loaded.board, force: true });
-    expect(forced.conflictBackup).toMatch(/^\.gumply\/conflicts\/.*\.canvas$/);
+    expect(forced.conflictBackup).toMatch(/^Map \(Gumply sync conflict .*\)\.canvas$/);
     expect(await readFile(join(dir, forced.conflictBackup!), "utf8")).toContain("From Obsidian");
   });
 

@@ -361,7 +361,8 @@ describe("external vault changes", () => {
       force: true,
     });
     expect(forced.content).toBe("mine");
-    expect(forced.conflictBackup).toMatch(/^\.gumply\/conflicts\//);
+    expect(forced.conflictBackup).toMatch(/^Conflict \(Gumply sync conflict .*\)\.md$/);
+    expect(await readFile(join(dir, forced.conflictBackup!), "utf8")).toBe("external body");
 
     const backups = await readdir(join(dir, ".gumply", "conflicts"));
     expect(backups).toHaveLength(1);

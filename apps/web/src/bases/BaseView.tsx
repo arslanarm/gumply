@@ -84,7 +84,7 @@ export interface BaseViewProps {
    */
   onSaveState?: (state: SaveState) => void;
   onReady?: (controls: BaseViewControls) => void;
-  /** Keep mine kept the other version here (`.gumply/conflicts/…`). */
+  /** Keep mine kept the other version as a visible conflict copy beside the file. */
   onConflictBackup?: (path: string) => void;
 }
 

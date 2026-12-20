@@ -8,7 +8,7 @@
  * one failure matrix for both and the sync engine's `atomicWrite`: `test-support/atomic-write-matrix.ts`.
  */
 import { tempPathBeside, type AtomicWriter } from "../../../server/src/temp-files.js";
-import { rename, rm, writeFile } from "./storage/fs-promises.js";
+import { link, rename, rm, writeFile } from "./storage/fs-promises.js";
 
 export const browserAtomicWriter: AtomicWriter = {
   async write(file, data, options) {
@@ -16,11 +16,13 @@ export const browserAtomicWriter: AtomicWriter = {
     try {
       await writeFile(temp, data);
       await options.beforeRename?.(temp);
-      await rename(temp, file);
+      if (options.exclusive) await link(temp, file);
+      else await rename(temp, file);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
+    if (options.exclusive) await rm(temp, { force: true }).catch(() => undefined);
   },
   async syncFolder() {
     // Nothing to flush (see above).

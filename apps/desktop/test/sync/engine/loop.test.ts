@@ -328,6 +328,27 @@ describe("E7 two-device outcomes", () => {
     expect(outcome.conflictCopies.some((path) => path.includes("Gumply sync conflict"))).toBe(true);
   });
 
+  it("#9gq4f5u7 uploads a server Keep-mine conflict copy as an ordinary new file, without adopting or pairing it", async () => {
+    const logs: string[] = [];
+    const collect = (line: string) => logs.push(line);
+    const a = await device("A", {}, undefined, { log: collect });
+    const b = await device("B", {}, undefined, { log: collect });
+    const COPY = "Plan (Gumply sync conflict 2026-12-08 043000).md";
+    await writeFile(join(a.root, COPY), "the other device's version\n");
+    const outA = await a.sync.run();
+    expect(outA.uploaded).toBe(1);
+    await b.sync.run();
+    expect(await readFile(join(a.root, COPY), "utf8")).toBe("the other device's version\n");
+    expect(await readFile(join(b.root, COPY), "utf8")).toBe("the other device's version\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect((await readdir(a.root)).filter((name) => name !== ".gumply")).toEqual([COPY]);
+    expect((await readdir(b.root)).filter((name) => name !== ".gumply")).toEqual([COPY]);
+    await expect(readdir(join(b.root, ".gumply", "conflicts"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(logs.filter((line) => line.startsWith("conflict_copy_legacy"))).toEqual([]);
+    expect(logs.filter((line) => line.startsWith("conflict_copy_dropped") || line.startsWith("conflict_copy_adopt_failed"))).toEqual([]);
+  });
+
   it("keeps B's edit, gives no note on B, and returns it to A after A's Trash delete", async () => {
     const a = await device("A", { "Plan.md": "base\n" });
     const b = await device("B", { "Plan.md": "base\n" });

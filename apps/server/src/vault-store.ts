@@ -133,6 +133,7 @@ import {
   type TrashedPage,
   type TrashItem,
   conflictBackupOf,
+  conflictCopyName,
   conflictCopyOf,
   possibleCopyOf,
   sharedRatio,
@@ -9825,9 +9826,10 @@ export class VaultStore {
     } catch {
       return undefined;
     }
+    const now = Date.now();
+    // Keep the local hidden backup as today's safety net.
     const dir = join(this.root, ".gumply", "conflicts");
     await mkdir(dir, { recursive: true });
-    const now = Date.now();
     let file = join(dir, conflictBackupName(record.id, record.kind, now));
     for (let attempt = 2; ; attempt++) {
       try {
@@ -9841,9 +9843,60 @@ export class VaultStore {
     }
     // §3: the other side of a conflict is a version too (pages and boards).
     await this.snapshotRecord(record, "external", "conflict");
-    const relativePath = relative(this.root, file).split(sep).join("/");
+    const hiddenPath = relative(this.root, file).split(sep).join("/");
     console.warn(`[gumply] conflict backup for ${record.id}: ${file}`);
-    return relativePath;
+
+    // #9gq4f5u7: in a synced vault the other device's version must be visible and sync. Add a
+    // normal synced conflict copy beside the page (no device token), keeping the hidden backup above.
+    let visible: string;
+    try {
+      visible = await this.writeSyncedConflictCopy(record, raw, now);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code ?? (error instanceof Error ? error.name : "Error");
+      console.warn(`[gumply] conflict_copy_keep_failed:${code}`);
+      throw new VaultError(422, "conflict_copy_keep_failed", "conflict-copy-kept-failed");
+    }
+    void hiddenPath;
+    return visible;
+  }
+
+  /**
+   * #9gq4f5u7: write the overwritten disk bytes as an ordinary synced conflict copy beside the
+   * original page/board/base (shared `conflictCopyName` format). It is a normal vault item, so the
+   * next sync round uploads it; no overwrite of an existing file (exclusive atomic create).
+   */
+  private async writeSyncedConflictCopy(record: PageRecord, raw: Buffer, now: number): Promise<string> {
+    const relFile = relative(this.root, record.filePath).split(sep).join("/");
+    const folder = dirname(record.filePath);
+    await mkdir(folder, { recursive: true });
+    const taken = await readdir(folder).catch(() => [] as string[]);
+    const stamp = new Date(now);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const relCopy = conflictCopyName(relFile, "", stamp, taken);
+      const absCopy = join(this.root, relCopy);
+      this.markOwnWrite(absCopy);
+      this.markSyncWrite(absCopy);
+      try {
+        await writeAtomic(absCopy, raw, { exclusive: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          taken.push(basename(relCopy));
+          continue;
+        }
+        throw error;
+      }
+      const stats = await stat(absCopy);
+      const wrote = this.noteBytes(absCopy, stats.mtimeMs, raw, true);
+      await this.settleSyncWrite(absCopy, wrote);
+      // Do not re-scan inside the caller's save: replacing page records mid-save would make the
+      // save's own record stale. Queue the copy for the next watcher rescan instead.
+      if (this.watching) {
+        this.pendingPaths.add(absCopy);
+        this.scheduleRescan();
+      }
+      return relCopy;
+    }
+    throw Object.assign(new Error("conflict copy name exhausted"), { code: "EEXIST" });
   }
 
   private async writePage(

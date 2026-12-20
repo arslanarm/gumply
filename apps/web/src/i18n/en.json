@@ -287,7 +287,7 @@
     "path": "Page path",
     "headingNotFound": "Couldn't find that heading",
     "noLongerExists": "That page no longer exists",
-    "conflictKept": "Other version kept in {{path}}",
+    "conflictKept": "Other version saved as {{path}}",
     "deletedOnDisk": "This page was deleted on disk. Your unsaved text is still here.",
     "restore": "Restore page",
     "notFound": "This page doesn't exist.",

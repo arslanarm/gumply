@@ -145,6 +145,15 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     expect((await stat(file)).mode & 0o777).toBe(0o666);
   });
 
+  it("exclusive create fails EEXIST and leaves the existing file untouched (#9gq4f5u7)", async () => {
+    const fresh = join(dir, "Fresh.md");
+    await writeAtomic(fresh, "mine\n", { exclusive: true });
+    expect(await readFile(fresh, "utf8")).toBe("mine\n");
+    await expect(writeAtomic(fresh, "other\n", { exclusive: true })).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(fresh, "utf8")).toBe("mine\n");
+    expect((await readdir(dir)).filter((name) => name.includes(".tmp"))).toEqual([]);
+  });
+
   it("a mode asked for wins over the file's", async () => {
     await writeAtomic(file, "new\n", { mode: 0o600 });
     expect((await stat(file)).mode & 0o777).toBe(0o600);
