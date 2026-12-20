@@ -1,4 +1,4 @@
-import { lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -38,6 +38,8 @@ export interface AtomicWriteOptions {
    * plain write's (0o666, less the umask).
    */
   mode?: number;
+  /** #9gq4f5u7: create a new file only; fail with EEXIST instead of replacing an existing one. */
+  exclusive?: boolean;
   /**
    * #gnfwib93: leave the folder's fsync to this batch (`FolderSyncs.flush`, once per folder), instead
    * of doing it now. The file's own fsync before the rename is unchanged. The caller counts the write
@@ -127,11 +129,13 @@ export const nodeAtomicWriter: AtomicWriter = {
         await handle.close();
       }
       await options.beforeRename?.(temp);
-      await renameWithRetry(temp, file);
+      if (options.exclusive) await link(temp, file);
+      else await renameWithRetry(temp, file);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
+    if (options.exclusive) await rm(temp, { force: true }).catch(() => undefined);
   },
   syncFolder,
 };

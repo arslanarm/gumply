@@ -1369,6 +1369,38 @@ test("#89eck9ze body variant: A's post-end body comes through sync; typing shows
   await expect(prompt).toHaveCount(0, { timeout: 30_000 });
 });
 
+test("#9gq4f5u7: Keep mine writes a visible conflict copy that syncs to the other device", async () => {
+  test.setTimeout(420_000);
+  const { a, b } = await syncedPages("KeepCopy");
+  const bFile = join(b.vault, "KeepCopy 0.md");
+  const aFile = join(a.vault, "KeepCopy 0.md");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  await openPage(b.window, "KeepCopy 0");
+  await expect(editor(b.window)).toContainText("Second line.", { timeout: 30_000 });
+  await expect.poll(() => existsSync(bFile), { timeout: 30_000 }).toBe(true);
+  // Another program changes B's file after the page was opened, then B types and chooses Keep mine.
+  const external = readFileSync(bFile, "utf8").replace("Second line.", "Second line. external");
+  writeFileSync(bFile, external);
+  await typeInto(b.window, " mine");
+  const prompt = b.window.getByTestId("conflict-keep-mine");
+  await expect(prompt).toBeVisible({ timeout: 30_000 });
+  await prompt.click();
+  await expect.poll(() => readFileSync(bFile, "utf8"), { timeout: 30_000 }).toContain("Second line. mine");
+
+  // A visible sync conflict copy sits beside the page with the overwritten bytes; the hidden
+  // backup is still kept too.
+  await expect.poll(() => conflictCopies(b.vault).length, { timeout: 30_000 }).toBe(1);
+  const copy = conflictCopies(b.vault)[0]!;
+  expect(copy).toMatch(/^KeepCopy 0 \(Gumply sync conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/);
+  expect(readFileSync(join(b.vault, copy), "utf8")).toBe(external);
+  expect(existsSync(join(b.vault, ".gumply", "conflicts"))).toBe(true);
+
+  // The copy syncs to the other device as an ordinary file, and the page keeps B's text there.
+  await expect.poll(() => conflictCopies(a.vault), { timeout: 120_000 }).toContain(copy);
+  expect(readFileSync(join(a.vault, copy), "utf8")).toBe(external);
+  await expect.poll(() => readFileSync(aFile, "utf8"), { timeout: 120_000 }).toContain("Second line. mine");
+});
+
 test("#4qkzg8zp: what is typed right after opening a live page is kept", async () => {
   test.setTimeout(420_000);
   const { a, b } = await syncedPages("Quick");

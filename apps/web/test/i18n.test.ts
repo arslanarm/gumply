@@ -94,6 +94,15 @@ describe("t() (#7h5utv23)", () => {
     await setLanguage("en");
   });
 
+  it("names the visible conflict copy in every language (#9gq4f5u7)", async () => {
+    const copy = "Plan (Gumply sync conflict 2026-12-20 181500).md";
+    for (const { code } of LANGUAGES) {
+      await setLanguage(code);
+      expect(t("page.conflictKept", { path: copy })).toContain(copy);
+    }
+    await setLanguage("en");
+  });
+
   it("detects the language from the browser's list", () => {
     expect(detectLanguage(["ru-RU", "en-US"])).toBe("ru");
     expect(detectLanguage(["de-DE", "en-GB"])).toBe("en");

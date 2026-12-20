@@ -402,3 +402,12 @@ export {
   type PossibleCopyName,
 } from "./sync-conflicts.js";
 export { mergeRenameLinks } from "./rename-merge.js";
+
+export {
+  CONFLICT_DEVICE_MAX,
+  CONFLICT_NAME_MAX,
+  cleanConflictDevice,
+  conflictCopyName,
+  gumplyConflictCopyOf,
+  type GumplyConflictCopyName,
+} from "./conflict-copy.js";

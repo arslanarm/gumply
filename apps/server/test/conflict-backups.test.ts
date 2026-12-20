@@ -68,8 +68,12 @@ describe("Keep mine backs up the disk version, byte for byte", () => {
     const external = Buffer.from("---\ntitle: Заметки\n---\nчужой текст\r\n", "utf8");
     await writeFile(join(dir, "Заметки.md"), external);
     const forced = await vault.update(page.id, { content: "мой текст 2", expectedUpdated: page.updated, force: true });
-    expect(forced.conflictBackup).toMatch(/^\.gumply\/conflicts\/Заметки-\d+\.md$/);
+    expect(forced.conflictBackup).toMatch(/^Заметки \(Gumply sync conflict \d{4}-\d{2}-\d{2} \d{6}\)\.md$/);
     expect(Buffer.compare(await readFile(join(dir, forced.conflictBackup!)), external)).toBe(0);
+    // The hidden local backup stays as well.
+    const hidden = (await readdir(join(dir, ".gumply", "conflicts"))).filter((name) => name.startsWith("Заметки-"));
+    expect(hidden).toHaveLength(1);
+    expect(Buffer.compare(await readFile(join(dir, ".gumply", "conflicts", hidden[0]!)), external)).toBe(0);
   });
 
   it("a page file with invalid UTF-8 and a BOM: the backup is the exact disk bytes", async () => {
@@ -79,6 +83,7 @@ describe("Keep mine backs up the disk version, byte for byte", () => {
     const external = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("theirs "), Buffer.from([0xff, 0xfe, 0xc3, 0x28]), Buffer.from("\n")]);
     await writeFile(join(dir, "Bytes.md"), external);
     const forced = await vault.update(page.id, { content: "mine 2", expectedUpdated: page.updated, force: true });
+    expect(forced.conflictBackup).toMatch(/^Bytes \(Gumply sync conflict /);
     expect(Buffer.compare(await readFile(join(dir, forced.conflictBackup!)), external)).toBe(0);
   });
 
@@ -89,8 +94,10 @@ describe("Keep mine backs up the disk version, byte for byte", () => {
     const external = Buffer.from('{\n\t"nodes":[{"id":"x","type":"text","text":"From Obsidian","x":0,"y":0,"width":10,"height":10}],\n\t"edges":[]\n}');
     await writeFile(join(dir, "Map.canvas"), external);
     const forced = await vault.updateBoard("Map.canvas", { board: loaded.board, force: true });
-    expect(forced.conflictBackup).toMatch(/^\.gumply\/conflicts\/Map-\d+\.canvas$/);
+    expect(forced.conflictBackup).toMatch(/^Map \(Gumply sync conflict \d{4}-\d{2}-\d{2} \d{6}\)\.canvas$/);
     expect(Buffer.compare(await readFile(join(dir, forced.conflictBackup!)), external)).toBe(0);
+    const hidden = (await readdir(join(dir, ".gumply", "conflicts"))).filter((name) => name.startsWith("Map-"));
+    expect(hidden).toHaveLength(1);
   });
 
   it("two backups of one page in the same millisecond don't overwrite each other", async () => {
@@ -107,5 +114,45 @@ describe("Keep mine backs up the disk version, byte for byte", () => {
     expect(names).toEqual(["Twice-1700000000000-2.md", "Twice-1700000000000.md"]);
     expect(await readFile(join(dir, ".gumply", "conflicts", "Twice-1700000000000.md"), "utf8")).toBe("first external\n");
     expect(await readFile(join(dir, ".gumply", "conflicts", "Twice-1700000000000-2.md"), "utf8")).toBe("second external\n");
+    const visible = (await readdir(dir)).filter((name) => name.startsWith("Twice (Gumply sync conflict")).sort();
+    expect(visible).toHaveLength(2);
+    const bodies = await Promise.all(visible.map((name) => readFile(join(dir, name), "utf8")));
+    expect(bodies.sort()).toEqual(["first external\n", "second external\n"]);
+  });
+
+  it("also creates a visible synced conflict copy that the vault lists as a normal page", async () => {
+    const { dir, vault } = await store();
+    const page = await vault.create({ title: "Visible", content: "original" });
+    await later();
+    await writeFile(join(dir, "Visible.md"), "external body\n");
+    const forced = await vault.update(page.id, { content: "mine", expectedUpdated: page.updated, force: true });
+    expect(forced.conflictBackup).toMatch(/^Visible \(Gumply sync conflict /);
+    expect(await readFile(join(dir, forced.conflictBackup!), "utf8")).toBe("external body\n");
+    expect(await readFile(join(dir, "Visible.md"), "utf8")).toContain("mine");
+    // The hidden local backup is still there.
+    expect(await readdir(join(dir, ".gumply", "conflicts"))).toHaveLength(1);
+    await vault.rescan();
+    expect(vault.list().some((entry) => entry.id === forced.conflictBackup?.replace(/\.md$/, ""))).toBe(true);
+    const listed = await vault.conflicts();
+    expect(listed.copies.some((copy) => copy.copyId === forced.conflictBackup?.replace(/\.md$/, ""))).toBe(true);
+  });
+
+  it("creates no copy when the disk did not change, and another when it changed again", async () => {
+    const { dir, vault } = await store();
+    const page = await vault.create({ title: "Again", content: "a" });
+    await later();
+    await writeFile(join(dir, "Again.md"), "first external\n");
+    await vault.update(page.id, { content: "b", expectedUpdated: page.updated, force: true });
+    // Repeat Keep mine with the same disk version: no second copy.
+    await vault.update(page.id, { content: "c", force: true });
+    expect((await readdir(dir)).filter((name) => name.startsWith("Again (Gumply sync conflict"))).toHaveLength(1);
+    await later();
+    await writeFile(join(dir, "Again.md"), "second external\n");
+    await vault.update(page.id, { content: "d", force: true });
+    const copies = (await readdir(dir)).filter((name) => name.startsWith("Again (Gumply sync conflict")).sort();
+    expect(copies).toHaveLength(2);
+    const bodies = await Promise.all(copies.map((name) => readFile(join(dir, name), "utf8")));
+    expect(bodies.sort()).toEqual(["first external\n", "second external\n"]);
+    expect(await readdir(join(dir, ".gumply", "conflicts"))).toHaveLength(2);
   });
 });
