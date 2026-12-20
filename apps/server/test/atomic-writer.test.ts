@@ -11,7 +11,7 @@ import { isGumplyTempName, setAtomicWriter, setRenameRetryWait, writeAtomic } fr
  */
 
 const fault = vi.hoisted(() => ({
-  at: null as null | "open" | "write" | "sync" | "rename" | "rename-locked" | "folder-open" | "folder-sync",
+  at: null as null | "open" | "write" | "sync" | "rename" | "rename-locked" | "folder-open" | "folder-sync" | "link",
   code: "EIO",
   locked: 0,
   steps: [] as string[],
@@ -58,7 +58,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     fault.steps.push("rename");
     return actual.rename(from, to);
   };
-  return { ...actual, open, rename, default: { ...actual, open, rename } };
+  const link: typeof actual.link = async (from, to) => {
+    if (fault.at === "link") fail("link");
+    return actual.link(from, to);
+  };
+  return { ...actual, open, rename, link, default: { ...actual, open, rename, link } };
 });
 
 let dir = "";
@@ -152,6 +156,25 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     await expect(writeAtomic(fresh, "other\n", { exclusive: true })).rejects.toMatchObject({ code: "EEXIST" });
     expect(await readFile(fresh, "utf8")).toBe("mine\n");
     expect((await readdir(dir)).filter((name) => name.includes(".tmp"))).toEqual([]);
+  });
+
+  it("exclusive create falls back to copyFile with COPYFILE_EXCL when hard links are unsupported (#9gq4f5u7)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      for (const code of ["EPERM", "ENOTSUP", "EXDEV"]) {
+        fault.at = "link";
+        fault.code = code;
+        const fresh = join(dir, `Fresh-${code}.md`);
+        await writeAtomic(fresh, "mine\n", { exclusive: true });
+        expect(await readFile(fresh, "utf8")).toBe("mine\n");
+        expect(warn.mock.calls.some((args) => String(args[0]).includes(`atomic_exclusive_link_fallback:${code}`))).toBe(true);
+        await writeFile(fresh, "existing\n");
+        await expect(writeAtomic(fresh, "other\n", { exclusive: true })).rejects.toMatchObject({ code: "EEXIST" });
+        expect(await readFile(fresh, "utf8")).toBe("existing\n");
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("a mode asked for wins over the file's", async () => {

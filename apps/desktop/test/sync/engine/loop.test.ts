@@ -349,6 +349,69 @@ describe("E7 two-device outcomes", () => {
     expect(logs.filter((line) => line.startsWith("conflict_copy_dropped") || line.startsWith("conflict_copy_adopt_failed"))).toEqual([]);
   });
 
+  it("#9gq4f5u7 pins today's legacy path: a server Keep-mine copy matching an earlier remote copy gets to Trash, both versions stay reachable", async () => {
+    const logs: string[] = [];
+    const a = await device("A", { "Plan.md": "mine\n" }, undefined, { log: (line: string) => logs.push(line) });
+    const b = await device("B", { "Plan.md": "mine\n" });
+    await a.sync.run();
+    await b.sync.run();
+    const EARLIER = "Plan (Gumply sync conflict 2026-12-08 043000 Laptop).md";
+    await writeFile(join(a.root, EARLIER), "theirs\n");
+    await a.sync.run();
+    await b.sync.run();
+    // A's Keep-mine copy of the same page and overwritten bytes, with no copy metadata or handoff.
+    const LATE = "Plan (Gumply sync conflict 2026-12-08 043010).md";
+    await writeFile(join(a.root, LATE), "theirs\n");
+    logs.length = 0;
+    const out = await a.sync.run();
+    const [trashFolder] = await readdir(join(a.root, ".trash"));
+    const trashed = `.trash/${trashFolder}/${LATE}`;
+    expect(out.uploaded).toBe(0);
+    expect(logs).toContain("conflict_copy_legacy:missing");
+    expect(logs).toContain(`conflict_copy_dropped:${logPlace(LATE)}:${logPlace(EARLIER)}:${logPlace(trashed)}`);
+    expect(logs.filter((line) => line.includes("Plan"))).toEqual([]);
+    const copiesIn = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict")).sort();
+    expect(await copiesIn(a.root)).toEqual([EARLIER]);
+    await expect(readFile(join(a.root, LATE), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    // Both versions remain reachable: the page keeps "mine", the overwritten "theirs" is in the kept
+    // remote copy on both devices and in A's Trash copy.
+    expect(await readFile(join(a.root, trashed), "utf8")).toBe("theirs\n");
+    expect(await readFile(join(a.root, EARLIER), "utf8")).toBe("theirs\n");
+    await b.sync.run();
+    expect(await copiesIn(b.root)).toEqual([EARLIER]);
+    expect(await readFile(join(b.root, EARLIER), "utf8")).toBe("theirs\n");
+    for (const root of [a.root, b.root]) expect(await readFile(join(root, "Plan.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("#9gq4f5u7 a different-hash server Keep-mine copy uploads as a plain new file and both copies stay", async () => {
+    const logs: string[] = [];
+    const a = await device("A", { "Plan.md": "mine\n" }, undefined, { log: (line: string) => logs.push(line) });
+    const b = await device("B", { "Plan.md": "mine\n" });
+    await a.sync.run();
+    await b.sync.run();
+    const EARLIER = "Plan (Gumply sync conflict 2026-12-08 043000 Laptop).md";
+    await writeFile(join(a.root, EARLIER), "theirs\n");
+    await a.sync.run();
+    await b.sync.run();
+    const LATE = "Plan (Gumply sync conflict 2026-12-08 043010).md";
+    await writeFile(join(a.root, LATE), "other overwritten version\n");
+    logs.length = 0;
+    const out = await a.sync.run();
+    expect(out.uploaded).toBe(1);
+    expect(logs.filter((line) => line.startsWith("conflict_copy_dropped"))).toEqual([]);
+    const copiesIn = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict")).sort();
+    expect(await copiesIn(a.root)).toEqual([EARLIER, LATE]);
+    await b.sync.run();
+    expect(await copiesIn(b.root)).toEqual([EARLIER, LATE]);
+    await a.sync.run();
+    for (const root of [a.root, b.root]) {
+      expect(await readFile(join(root, EARLIER), "utf8")).toBe("theirs\n");
+      expect(await readFile(join(root, LATE), "utf8")).toBe("other overwritten version\n");
+      expect(await readFile(join(root, "Plan.md"), "utf8")).toBe("mine\n");
+      expect(await readdir(join(root, ".trash")).catch(() => [])).toEqual([]);
+    }
+  });
+
   it("keeps B's edit, gives no note on B, and returns it to A after A's Trash delete", async () => {
     const a = await device("A", { "Plan.md": "base\n" });
     const b = await device("B", { "Plan.md": "base\n" });

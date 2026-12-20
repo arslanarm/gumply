@@ -1,4 +1,5 @@
-import { link, lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { copyFile, link, lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -108,6 +109,21 @@ async function syncFolder(dir: string): Promise<void> {
 }
 
 /**
+ * #9gq4f5u7: create a new file only. Hard links are cheapest, but exFAT/FAT, some SMB and FUSE
+ * mounts refuse them (EPERM/ENOTSUP/EXDEV); fall back to copyFile with COPYFILE_EXCL and log a code.
+ */
+async function exclusiveCreate(temp: string, file: string): Promise<void> {
+  try {
+    await link(temp, file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EXDEV") throw error;
+    console.warn(`[gumply] atomic_exclusive_link_fallback:${code}`);
+    await copyFile(temp, file, fsConstants.COPYFILE_EXCL);
+  }
+}
+
+/**
  * Node's steps, as the sync engine's `atomicWrite` (`packages/sync-engine/src/fs-retry.ts`; one failure
  * matrix for both, `test-support/atomic-write-matrix.ts`): a new temp beside the file (`wx`), with
  * the replaced file's permissions, the bytes, fsync, `beforeRename`, the rename (again while Windows
@@ -129,7 +145,7 @@ export const nodeAtomicWriter: AtomicWriter = {
         await handle.close();
       }
       await options.beforeRename?.(temp);
-      if (options.exclusive) await link(temp, file);
+      if (options.exclusive) await exclusiveCreate(temp, file);
       else await renameWithRetry(temp, file);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined);
