@@ -349,7 +349,7 @@ describe("E7 two-device outcomes", () => {
     expect(logs.filter((line) => line.startsWith("conflict_copy_dropped") || line.startsWith("conflict_copy_adopt_failed"))).toEqual([]);
   });
 
-  it("#9gq4f5u7 pins today's legacy path: a server Keep-mine copy matching an earlier remote copy gets to Trash, both versions stay reachable", async () => {
+  it("#9gq4f5u7 legacy: a server Keep-mine copy matching an earlier remote copy gets to Trash, both versions stay reachable", async () => {
     const logs: string[] = [];
     const a = await device("A", { "Plan.md": "mine\n" }, undefined, { log: (line: string) => logs.push(line) });
     const b = await device("B", { "Plan.md": "mine\n" });
