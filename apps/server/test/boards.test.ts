@@ -234,6 +234,17 @@ describe("saving, renaming and deleting boards", () => {
     expect(await readFile(join(dir, fixed.repairBackup!), "utf8")).toBe("{ not json");
   });
 
+  it("#9gq4f5u7 a repaired board's first save keeps only the hidden repair backup, with no visible conflict copy", async () => {
+    const original = "{ not json";
+    const { store, dir } = await vault({ "Broken.canvas": original });
+    expect(store.getBoard("Broken.canvas").board).toEqual({ nodes: [], edges: [] });
+    const saved = await store.updateBoard("Broken.canvas", { board: { nodes: [text("n", "New")], edges: [] } });
+    expect(saved.repairBackup).toMatch(/^\.gumply\/conflicts\/.*\.canvas$/);
+    expect(await readFile(join(dir, saved.repairBackup!), "utf8")).toBe(original);
+    expect(saved.conflictBackup).toBeUndefined();
+    expect((await readdir(dir)).filter((name) => /sync conflict/i.test(name))).toEqual([]);
+  });
+
   it("renaming a board renames the file, redirects the old id and rewrites links to it", async () => {
     const { store, dir } = await vault({
       "Map.canvas": canvasFile({ nodes: [], edges: [] }),

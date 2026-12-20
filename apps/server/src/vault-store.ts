@@ -4496,7 +4496,7 @@ export class VaultStore {
     let conflictBackup: string | undefined;
     if (mtimeChanged || versionChanged) {
       if (!patch.force) throw conflict("This whiteboard changed on disk.");
-      conflictBackup = await this.backupConflict(record);
+      conflictBackup = await this.backupConflict(record, { visible: true });
     }
 
     // Validate the new board through the same parser the files go through.
@@ -5288,7 +5288,7 @@ export class VaultStore {
     let conflictBackup: string | undefined;
     if (mtimeChanged || versionChanged) {
       if (!patch.force) throw conflict("This database view changed on disk.");
-      conflictBackup = await this.backupConflict(record);
+      conflictBackup = await this.backupConflict(record, { visible: true });
       record.baseSource = await readFile(record.filePath, "utf8").catch(() => record.baseSource ?? "");
     }
 
@@ -5435,7 +5435,7 @@ export class VaultStore {
     if (patch.force) {
       // Keep mine still preserves the version it is replacing, outside the page
       // index, so an accidental overwrite can be recovered.
-      if (changedOnDisk) conflictBackup = await this.backupConflict(record);
+      if (changedOnDisk) conflictBackup = await this.backupConflict(record, { visible: true });
     } else if (changedOnDisk) {
       throw conflict("This page changed on disk.");
     }
@@ -9818,7 +9818,7 @@ export class VaultStore {
     return total;
   }
 
-  private async backupConflict(record: PageRecord): Promise<string | undefined> {
+  private async backupConflict(record: PageRecord, options: { visible?: boolean } = {}): Promise<string | undefined> {
     let raw: Buffer;
     try {
       // The exact bytes on disk (#reynggre): no UTF-8 round trip.
@@ -9845,6 +9845,9 @@ export class VaultStore {
     await this.snapshotRecord(record, "external", "conflict");
     const hiddenPath = relative(this.root, file).split(sep).join("/");
     console.warn(`[gumply] conflict backup for ${record.id}: ${file}`);
+    // #9gq4f5u7: only a real Keep-mine (force save) writes a visible sibling copy. A repaired
+    // board's first save uses this same backup for the hidden repair backup and must stay hidden-only.
+    if (!options.visible) return hiddenPath;
 
     // #9gq4f5u7: in a synced vault the other device's version must be visible and sync. Add a
     // normal synced conflict copy beside the page (no device token), keeping the hidden backup above.
@@ -9856,7 +9859,6 @@ export class VaultStore {
       console.warn(`[gumply] conflict_copy_keep_failed:${code}`);
       throw new VaultError(422, "conflict_copy_keep_failed", "conflict-copy-kept-failed");
     }
-    void hiddenPath;
     return visible;
   }
 
